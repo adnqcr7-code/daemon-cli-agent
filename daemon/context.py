@@ -7,6 +7,7 @@ so every entry point shares identical construction semantics.
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -48,12 +49,24 @@ class DaemonContext:
     index: ProjectIndex | None = None
     mcp: McpManager | None = None
     interactive: bool = True
+    # P0-1 shell policy resolved in build_context (backend, whether
+    # the shell tool is enabled, and why). None before build_context.
+    shell_policy: object = None
     # Active environment (§2.4), resolved in build_context: the name,
     # and its directory under ~/.daemon/envs/<name>/ (None when no env
     # is active). Memory + Reflex state scope to it; the config
     # fragment already layered in Config.load.
     env_name: str | None = None
     env_dir: Path | None = None
+    # P0-3: perf_counter() timestamp of the build_context() call that
+    # produced this context (None for hand-built contexts). The runtime
+    # consumes it as the start of its setup_s window, so setup covers
+    # context build (index, registry, plugins, auth) rather than just
+    # AgentRuntime.run(). Recording a timestamp is the whole change —
+    # build order and eagerness are untouched (see runtime.py: the
+    # index is prompt content, checkpoints/worktrees/subagents are
+    # already lazy, and MCP attach is a CLI-level step).
+    setup_started_at: float | None = None
     _mcp_clients: list = field(default_factory=list)
 
     # ------------------------------------------------------------ factories
@@ -75,6 +88,7 @@ class DaemonContext:
             role=role,
             extra_context=extra_context,
             env_dir=self.env_dir,
+            setup_started_at=self.setup_started_at,
         )
 
     def adapter_for_provider(self, provider_id: str):
@@ -125,8 +139,13 @@ def build_context(
     require_auth: bool = True,
     select_model: bool = True,
     refresh_models: bool = False,
+    allow_unsandboxed_shell: bool = False,
+    no_shell: bool = False,
 ) -> DaemonContext:
     """Assemble providers, models, tools, permissions and session state."""
+    # P0-3: the setup clock starts here so the runtime's setup_s
+    # covers this whole assembly (see DaemonContext.setup_started_at).
+    _setup_started_at = time.perf_counter()
     workspace = (Path(workspace) if workspace else Path.cwd()).resolve()
     home = daemon_home()
     home.mkdir(parents=True, exist_ok=True)
@@ -134,7 +153,8 @@ def build_context(
     config = config or Config.load(workspace)
 
     ctx = DaemonContext(config=config, workspace=workspace, home=home,
-                        renderer=renderer, interactive=interactive)
+                        renderer=renderer, interactive=interactive,
+                        setup_started_at=_setup_started_at)
     # Active environment (§2.4): resolved once here; the fragment
     # already layered in Config.load, and memory/reflex scope to it.
     from .config import active_env_dir, active_env_name
@@ -220,6 +240,24 @@ def build_context(
         _logger.warning("plugins not loaded: %s",
                         ", ".join(f"{name} ({reason})"
                                   for name, reason in plugin_result.failed))
+    # P0-1 shell policy (fail-closed): resolved once here, the shared
+    # startup path, so every entry point (run/demo/plan/REPL) agrees.
+    # The policy is attached to the config so the shell tool itself
+    # enforces the same decision (it cannot see CLI flags any other
+    # way — runtime.py builds its ToolContext from config alone).
+    # When the shell is disabled the tool is also unregistered, so
+    # the agent cannot call it at all; a direct call still refuses
+    # cleanly via the tool's own check.
+    from .sandbox import emit_shell_policy_warning, resolve_shell_policy
+
+    policy = resolve_shell_policy(
+        config, allow_unsandboxed=allow_unsandboxed_shell,
+        no_shell=no_shell)
+    ctx.shell_policy = policy
+    config.shell_policy = policy
+    emit_shell_policy_warning(policy)
+    if not policy.shell_enabled:
+        ctx.registry.unregister("run_command")
     rules = config.get("permissions.rules") or []
     ttl_raw = config.get("permissions.session_grant_ttl_minutes")
     try:

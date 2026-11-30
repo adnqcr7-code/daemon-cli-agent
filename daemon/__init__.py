@@ -1,4 +1,4 @@
-"""Daemon - an open-source, provider-agnostic AI engineering agent for the terminal."""
+"""Daemon - an open-source, provider-agnostic AI engineering agent."""
 
 __version__ = "1.0.0"
 APP_NAME = "daemon"

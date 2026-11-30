@@ -197,6 +197,18 @@ _SAFE_PATTERNS: list[re.Pattern[str]] = [
 ]
 
 
+# The command classifier's mode, reported plainly by `daemon doctor`
+# (P0-1): static rules only — no model, no learning. Levels are
+# deny / ask / allow / unknown, and unknown is treated as ask
+# (fail closed) by the permission engine.
+CLASSIFIER_MODE = "static-rule (deny/ask/allow/unknown)"
+
+
+def classifier_mode() -> str:
+    """Plain-language description of how shell commands are classified."""
+    return CLASSIFIER_MODE
+
+
 def classify_command(command: str) -> tuple[str, list[str]]:
     """Classify a shell command line.
 

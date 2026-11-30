@@ -1,4 +1,4 @@
-# Optimization Engine Design for Daemon CLI Agent
+# Optimization Engine Design for Daemon
 
 ## Overview
 

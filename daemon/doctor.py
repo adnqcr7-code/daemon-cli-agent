@@ -248,6 +248,33 @@ def _check_sandbox(report: Report, config: Config) -> None:
         _ok, detail = backend.probe()
         report.add(_INFO, "sandbox backend",
                    f"{backend.name} selected - {detail}")
+    # P0-1: the fail-closed shell policy, as the agent will actually
+    # experience it (same helper as startup and the shell tool).
+    from .sandbox import resolve_shell_policy
+    from .security import classifier_mode
+
+    policy = resolve_shell_policy(config)
+    if policy.no_shell:
+        report.add(_INFO, "shell tool",
+                   "disabled (--no-shell) - shell commands refuse "
+                   "cleanly")
+    elif not policy.shell_enabled:
+        report.add(_WARN, "shell tool",
+                   f"disabled - {policy.reason}; pass "
+                   "--allow-unsandboxed-shell or set "
+                   "DAEMON_ALLOW_UNSANDBOXED=1 to run unsandboxed, "
+                   "or --no-shell to disable the shell tool")
+    elif policy.sandbox_requested:
+        report.add(_OK, "shell tool",
+                   f"enabled - sandboxed via {policy.backend_name} "
+                   f"({policy.sandbox_level} isolation)")
+    else:
+        report.add(_INFO, "shell tool",
+                   "enabled - unsandboxed (sandbox.shell is not "
+                   "enabled; set sandbox.shell=true to sandbox it)")
+    report.add(_INFO, "command classifier",
+               f"{classifier_mode()} - unknown commands are treated "
+               "as ask (fail closed)")
 
 
 def _check_models(report: Report) -> None:

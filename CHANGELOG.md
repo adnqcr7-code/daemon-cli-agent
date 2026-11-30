@@ -5,6 +5,25 @@ The format follows Keep a Changelog; versioning is semantic.
 
 ## [Unreleased]
 
+### Added
+
+- **Head-to-head comparison**: `daemon compare` (and
+  `python -m daemon.compare`) runs the same tasks under `rails-on`,
+  `rails-off` and `bare-model` configs and emits one comparison JSON
+  with per-config pass rates, time, cost, rails fired and regressions.
+  See `docs/evaluations.md`.
+- **Kaggle Benchmarks route** (`kaggle/`): a `kaggle_benchmarks` task
+  that runs the comparison through the Model Proxy, plus a secondary
+  CPU-notebook script. See `kaggle/README.md`.
+
+### Changed
+
+- Docs are v1.0.0 throughout: `docs/status.md` is the live v1.0.0
+  status; the v0.9.0 handoff/plan/review are marked historical, not
+  rewritten. New `docs/evaluations.md` documents evals, the
+  sandbox-off-by-default behaviour, and the workflow-vs-coding
+  distinction.
+
 ## [1.0.0] - 2026-11-25
 
 Version 1.0: the full app. The 0.9.0 testable CLI (event kernel,

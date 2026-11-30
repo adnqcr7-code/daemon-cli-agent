@@ -64,6 +64,37 @@ class RunResult:
     # Outcome of the enforced post-turn verification ("" when no files
     # changed or verification is disabled). Never empty when files changed.
     verification: str = ""
+    # Per-phase wall-clock breakdown (seconds, P0-3), measured with
+    # time.perf_counter() around the real phases — never invented:
+    #   setup_s: run/context-build start (see AgentRuntime.setup_started_at)
+    #     until the first provider call begins. Covers context build
+    #     (index/repomap in the system prompt), tool registration,
+    #     MCP attach and subagent init if any happened before it.
+    #   provider_s: cumulative time awaiting model responses, i.e. time
+    #     spent iterating adapter.chat() in _stream_once. (Aux provider
+    #     calls made by the optimizer/compaction go through the adapter
+    #     directly and are NOT counted here; they land in the unaccounted
+    #     gap between the parts and total_s.)
+    #   tool_s: cumulative time executing tools in _execute_calls,
+    #     EXCLUDING checkpoint-creation time (see checkpoint_s) so the
+    #     parts stay disjoint and sum to at most total_s.
+    #   verification_s: time in post-turn _verify_changed_files; 0.0 when
+    #     verification never ran (no files changed, or disabled) — the
+    #     runtime does the verification itself, so this is measured here
+    #     (the evaluator separately measures its own verify command).
+    #   checkpoint_s: cumulative time in CheckpointManager.create, via a
+    #     transparent timing wrapper installed on the manager (runtime
+    #     never creates checkpoints itself; mutating tools do, inside
+    #     _execute_calls — hence the exclusion from tool_s above).
+    #   total_s: wall clock from the setup window's start (context
+    #     build, when setup_started_at is known) to the end of the run;
+    #     == duration_s when no context-build timestamp was supplied
+    #     (direct AgentRuntime construction). It is deliberately NOT
+    #     == duration_s in the CLI path: setup_s covers work done
+    #     before run() starts (build_context), so total_s must span
+    #     that window too, otherwise setup_s alone could exceed
+    #     total_s. duration_s stays the run()-only span.
+    timing: dict[str, float] | None = None
 
 
 class AgentUI:
@@ -121,6 +152,13 @@ class AgentRuntime:
         system_prompt: str | None = None,
         extra_context=None,          # Callable[[], str] appended to the prompt
         env_dir: Path | None = None,
+        # perf_counter() timestamp of the enclosing context build
+        # (DaemonContext.setup_started_at, set by build_context). Lets
+        # setup_s cover context build, not just AgentRuntime.run().
+        # Consumed by the first run() call; later turns (REPL reuse)
+        # measure setup from the turn start instead, so idle time
+        # between turns is never attributed to setup.
+        setup_started_at: float | None = None,
     ) -> None:
         self.adapter = adapter
         self.model = model
@@ -133,6 +171,21 @@ class AgentRuntime:
         self.checkpoints = checkpoints
         self.index = index
         self.role = role
+        self._setup_started_at = setup_started_at
+        # P0-3 timing accumulators (reset per run() call; see run()).
+        # Parts are disjoint by construction: tool_s excludes the
+        # checkpoint time measured via the wrapper below, and the
+        # provider/verification windows never overlap the others.
+        self._timing: dict[str, float] = {
+            "setup_s": 0.0,
+            "provider_s": 0.0,
+            "tool_s": 0.0,
+            "verification_s": 0.0,
+            "checkpoint_s": 0.0,
+        }
+        self._timing_setup_base: float | None = None
+        self._timing_setup_closed = False
+        self._install_checkpoint_timer()
         self._system_prompt_override = system_prompt
         self.extra_context = extra_context  # e.g. TaskTracker.context_block
         self._cumulative_cost = 0.0
@@ -166,10 +219,20 @@ class AgentRuntime:
         # The env name is the dir name (envs/<name>), or None.
         self.env_dir = Path(env_dir) if env_dir is not None else None
         self.env_name = self.env_dir.name if self.env_dir else None
-        reflex_store = (ReflexStore(self.workspace, env_dir=self.env_dir)
-                        if self.env_dir is not None else None)
-        self.reflex = ReflexEngine(config, workspace=self.workspace,
-                                   store=reflex_store)
+        # P0-3 lazy: the reflex engine is NOT built here. Constructing
+        # it reads .daemon/reflex.json (ReflexStore.load) at
+        # construction time, yet reflex is only ever used once a run
+        # starts (begin_turn -> analyze -> record_tool_result). The
+        # `reflex` property below builds it on first use, so runtimes
+        # that are constructed but never run pay nothing, and the
+        # store read moves out of build_runtime() into the run itself.
+        # Behaviour is identical: the first use is begin_turn() at run
+        # start, before any provider call, so the engine (and its
+        # certified facts) is in place exactly when it used to be.
+        # Env-scoped reflex (§2.4): with an env, the store lives under
+        # the env's state dir; without one, the workspace default.
+        # The env name is the dir name (envs/<name>), or None.
+        self._reflex_engine: ReflexEngine | None = None
         self._reflex_notice: str | None = None
         # Cache discipline (prefix.py): the guard enforces the stable
         # system prefix + append-only history for each run; the frozen
@@ -202,12 +265,89 @@ class AgentRuntime:
         on False."""
         return self._verification_passed
 
+    @property
+    def reflex(self) -> ReflexEngine:
+        """The reflex engine, built on first use (P0-3 lazy init).
+
+        Construction reads the reflex store file, so building it in
+        __init__ made every AgentRuntime pay that read even when it
+        never ran. All uses happen inside run() (begin_turn first),
+        so deferring construction changes nothing observable.
+        """
+        if self._reflex_engine is None:
+            store = (
+                ReflexStore(self.workspace, env_dir=self.env_dir)
+                if self.env_dir is not None
+                else None
+            )
+            self._reflex_engine = ReflexEngine(
+                self.config, workspace=self.workspace, store=store)
+        return self._reflex_engine
+
+    @reflex.setter
+    def reflex(self, engine: ReflexEngine) -> None:
+        # Tests/callers may still inject an engine directly.
+        self._reflex_engine = engine
+
+    def _install_checkpoint_timer(self) -> None:
+        """Wrap CheckpointManager.create with a transparent timer (P0-3).
+
+        The runtime never creates checkpoints itself — mutating tools
+        do, inside _execute_calls — so the only way to attribute
+        checkpoint time is to time the manager's create(). The wrapper
+        is installed once per manager (marker attribute) and preserves
+        the call exactly (same args, return, exceptions); it only
+        accumulates elapsed seconds on ``_daemon_ckpt_time_s``. No
+        CheckpointManager code is touched, and managers never handed
+        to a runtime are unaffected.
+        """
+        manager = self.checkpoints
+        if manager is None:
+            return
+        if getattr(manager, "_daemon_timing_wrapped", False):
+            return
+        original_create = manager.create
+
+        async def _timed_create(*args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return await original_create(*args, **kwargs)
+            finally:
+                manager._daemon_ckpt_time_s = getattr(
+                    manager, "_daemon_ckpt_time_s", 0.0
+                ) + (time.perf_counter() - started)
+
+        manager.create = _timed_create  # type: ignore[method-assign]
+        manager._daemon_timing_wrapped = True
+
+    def _checkpoint_elapsed(self) -> float:
+        """Seconds spent in CheckpointManager.create so far (0.0 when
+        the runtime has no checkpoints manager or none were created)."""
+        manager = self.checkpoints
+        if manager is None:
+            return 0.0
+        return float(getattr(manager, "_daemon_ckpt_time_s", 0.0) or 0.0)
+
     # ------------------------------------------------------------------ run
 
     async def run(self, user_text: str) -> RunResult:
         """One user turn -> full tool loop -> final assistant message."""
         result = RunResult()
         started = time.perf_counter()
+        # P0-3: fresh accumulators per turn (a REPL reuses the runtime).
+        # The setup window starts at the enclosing context build on the
+        # runtime's first run (setup_started_at, consumed here) and at
+        # the turn start on later runs — see __init__.
+        self._timing = {
+            "setup_s": 0.0,
+            "provider_s": 0.0,
+            "tool_s": 0.0,
+            "verification_s": 0.0,
+            "checkpoint_s": 0.0,
+        }
+        self._timing_setup_base = self._setup_started_at or started
+        self._setup_started_at = None
+        self._timing_setup_closed = False
         self._active_result = result
         user_message = self.session.add_user(user_text)
         # Crash-safe journal (§4): the meta says "running" on disk
@@ -379,7 +519,12 @@ class AgentRuntime:
                     await self.ui.notice(
                         f"Step limit reached ({max_turns}); stopping this turn.",
                         level="warn")
+                # P0-3: time the post-turn verification; 0.0 when it
+                # never runs (no files changed, or disabled).
+                _verify_started = time.perf_counter()
                 outcome = await self._verify_changed_files(result)
+                self._timing["verification_s"] += (
+                    time.perf_counter() - _verify_started)
                 if (outcome is None or outcome.passed
                         or repair_attempts <= 0
                         or not outcome.repair_prompt()):
@@ -397,6 +542,26 @@ class AgentRuntime:
             raise Interrupted("Run cancelled.") from None
         finally:
             result.duration_s = time.perf_counter() - started
+            # P0-3: if the run never reached a provider call (error
+            # before the first turn), everything elapsed was pre-provider
+            # setup — attribute it there instead of reporting 0.0.
+            if not self._timing_setup_closed:
+                base = self._timing_setup_base or started
+                self._timing["setup_s"] = time.perf_counter() - base
+                self._timing_setup_closed = True
+            # total_s spans the whole setup window (context build when
+            # known), not just run(): setup_s is measured from that
+            # same start, so the parts stay within total_s.
+            total = time.perf_counter() - (self._timing_setup_base
+                                           or started)
+            result.timing = {
+                "setup_s": round(self._timing["setup_s"], 3),
+                "provider_s": round(self._timing["provider_s"], 3),
+                "tool_s": round(self._timing["tool_s"], 3),
+                "verification_s": round(self._timing["verification_s"], 3),
+                "checkpoint_s": round(self._timing["checkpoint_s"], 3),
+                "total_s": round(total, 3),
+            }
             self._active_result = None
             await self.ui.text_done()
             self.session.meta.status = (
@@ -470,18 +635,30 @@ class AgentRuntime:
         thinking_parts: list[str] = []
         tool_calls: list[ToolCall] | None = None
         usage: Usage | None = None
-        async for event in self.adapter.chat(request):
-            if event.kind == "text":
-                if event.text:
-                    text_parts.append(event.text)
-                    await self.ui.text_delta(event.text)
-                if event.thinking:
-                    thinking_parts.append(event.thinking)
-                    await self.ui.text_delta(event.thinking, thinking=True)
-            elif event.kind == "tool_calls":
-                tool_calls = event.tool_calls
-            elif event.kind == "usage":
-                usage = event.usage
+        # P0-3: setup ends where the first provider call begins.
+        if not self._timing_setup_closed:
+            base = self._timing_setup_base
+            if base is not None:
+                self._timing["setup_s"] = time.perf_counter() - base
+            self._timing_setup_closed = True
+        provider_started = time.perf_counter()
+        try:
+            async for event in self.adapter.chat(request):
+                if event.kind == "text":
+                    if event.text:
+                        text_parts.append(event.text)
+                        await self.ui.text_delta(event.text)
+                    if event.thinking:
+                        thinking_parts.append(event.thinking)
+                        await self.ui.text_delta(event.thinking, thinking=True)
+                elif event.kind == "tool_calls":
+                    tool_calls = event.tool_calls
+                elif event.kind == "usage":
+                    usage = event.usage
+        finally:
+            # Cumulative time awaiting model responses, across turns.
+            self._timing["provider_s"] += (
+                time.perf_counter() - provider_started)
         full_text = "".join(text_parts)
         if thinking_parts and not full_text:
             full_text = ""
@@ -570,6 +747,24 @@ class AgentRuntime:
 
     async def _execute_calls(self, calls: list[ToolCall],
                              result: RunResult) -> list[ToolResult]:
+        # P0-3: time tool execution, excluding checkpoint creation
+        # (measured separately via the manager wrapper, so the timing
+        # parts stay disjoint). The finally covers the raise paths
+        # (cancellation / usage-limit) too.
+        started = time.perf_counter()
+        ckpt_before = self._checkpoint_elapsed()
+        try:
+            return await self._execute_calls_timed(calls, result)
+        finally:
+            ckpt_delta = max(
+                0.0, self._checkpoint_elapsed() - ckpt_before)
+            self._timing["checkpoint_s"] += ckpt_delta
+            self._timing["tool_s"] += max(
+                0.0, time.perf_counter() - started - ckpt_delta)
+
+    async def _execute_calls_timed(
+            self, calls: list[ToolCall],
+            result: RunResult) -> list[ToolResult]:
         outcomes: dict[str, ToolResult] = {}
         read_only_calls: list[ToolCall] = []
         mutating_calls: list[ToolCall] = []
@@ -851,7 +1046,21 @@ class AgentRuntime:
             _logger.debug("optimization report failed: %s", exc)
 
     def _repomap_block(self) -> str:
-        """Ranked repo map for the current task, cached per task text."""
+        """Ranked repo map for the current task, cached per task text.
+
+        P0-3: deliberately LEFT eager. The block is part of the system
+        prompt the model sees on the first request, so it cannot be
+        deferred past the first provider call without changing what the
+        model is told. Its cost is bounded instead: the project index
+        is incrementally cached (600s), RepoMap caches symbols by
+        (mtime, size) and the git-recent list, and this block itself is
+        cached per task text. On a trivial workspace it costs ~13ms
+        (measured 2026-11-30: mostly the `git log` subprocess plus
+        AST symbol extraction); on a large repo it grows with the
+        indexed file count, and that growth is used work — the prompt
+        content — not an unused rail. See the P0-3 report for the
+        measured breakdown.
+        """
         if self.role != "build" or self.index is None:
             return ""
         if self.config is not None and not bool(

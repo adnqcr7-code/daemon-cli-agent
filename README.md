@@ -2,7 +2,7 @@
 
 [![M8ven Score](https://m8ven.ai/badge/mcp/adnqcr7-code-daemon-cli-agent-1x875n?v=2150a3625d7b0fd5ae6d622c21735f50)](https://m8ven.ai/mcp/adnqcr7-code-daemon-cli-agent-1x875n?s=readme)
 
-**An open-source, provider-agnostic AI engineering agent that lives in your terminal.**
+**An open-source, provider-agnostic AI engineering agent, now as a desktop app.**
 
 Daemon is not a chatbot wrapper. It is an autonomous engineering agent that
 understands real repositories, plans substantial work, edits code, runs
@@ -370,8 +370,43 @@ daemon eval --target anthropic=claude-sonnet-4-5 --target ollama=gemma4:e4b `
 ```
 
 Use `--target =MODEL_ID` to use the active credential profile. Evaluation
-tasks live in `daemon/evals/tasks.json`; each task names a fixture, expected
-file content and an optional verification command.
+tasks live in `daemon/evals/tasks.json` (22 real coding tasks — 20 Python,
+2 JavaScript — each fixture ships a test that fails before and passes after
+the fix); `daemon/evals/v090_tasks.json` and `demo_tasks.json` are
+`workflow` suites — scripted smoke tests that do not measure model
+intelligence. The suite kind is printed on every run and recorded in the
+report. Full guide: [docs/evaluations.md](docs/evaluations.md).
+
+No key yet? Smoke-test the whole path offline first — the scripted demo
+provider needs no credentials and no network:
+
+```bash
+daemon eval --target demo=demo-scripted --tasks daemon/evals/demo_tasks.json
+```
+
+For a real model, store a credential profile once (`daemon auth add` —
+paste a key there, never anywhere else; any OpenAI-compatible endpoint
+works via `--base-url`), then run the eval above. The shell tool runs
+**unsandboxed by default** (`sandbox.shell = false`); opt in with
+`[sandbox] shell = true` in config, and see
+[docs/security.md](docs/security.md) for the fail-closed behaviour when
+no sandbox backend is available (`--allow-unsandboxed-shell` /
+`DAEMON_ALLOW_UNSANDBOXED=1`, `--no-shell`).
+
+Compare the harness against itself and against a bare model on the same
+tasks, same model, same prompts — one JSON report with per-config pass
+rates, time, cost, rails fired and regressions:
+
+```bash
+daemon compare --target anthropic=claude-sonnet-4-5 --report comparison.json
+```
+
+`rails-on` is the default run; `rails-off` disables verification and the
+sandbox (checkpoints have no off switch in v1.0.0 and still fire);
+`bare` is one direct completion with no tools and is expected to score 0
+on file-edit tasks — that 0 is the baseline, not a bug. Running the
+comparison on Kaggle (Benchmarks Model Proxy): see
+[kaggle/README.md](kaggle/README.md).
 
 ## Honest limitations
 
@@ -392,6 +427,8 @@ file content and an optional verification command.
 
 - [Installation](docs/installation.md) · [Windows](docs/installation-windows.md) · [Linux](docs/installation-linux.md) · [macOS](docs/installation-macos.md)
 - [Configuration](docs/configuration.md)
+- [Task evaluations & head-to-head comparison](docs/evaluations.md) ·
+  [Running evals on Kaggle](kaggle/README.md)
 - [Providers](docs/providers.md) · [Authentication & key detection](docs/authentication.md)
 - [Permissions & security](docs/security.md)
 - [Design references](docs/designs.md)
@@ -408,4 +445,4 @@ MIT — see [LICENSE](LICENSE). Third-party components: see
 
 ## Desktop application (Tauri, Arch Linux)
 
-The repository now includes a native desktop companion in [`desktop/`](desktop/), built with a Rust/Tauri shell around the existing Python agent. See [`DESKTOP-ARCH.md`](DESKTOP-ARCH.md) for the Arch Linux setup and security boundaries. The desktop UI does not replace the CLI or duplicate its credentials and permissions.
+The repository includes a native desktop app in [`desktop/`](desktop/), built with a Rust/Tauri shell around the existing Python agent. See [`DESKTOP-ARCH.md`](DESKTOP-ARCH.md) for the Arch Linux setup and security boundaries. The desktop UI does not replace the CLI or duplicate its credentials and permissions.

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "daemon-agent"
 version = "1.0.0"
-description = "Daemon - an open-source, provider-agnostic AI engineering agent that lives in your terminal."
+description = "Daemon - an open-source, provider-agnostic AI engineering agent, now as a desktop app."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

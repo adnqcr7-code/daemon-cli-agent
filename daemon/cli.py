@@ -565,7 +565,9 @@ def models_set(role: str, model_id: str) -> None:
 
 
 def _run_create_plan(goal: str, model: str | None, profile: str | None,
-                     workspace: Path | None, assume_yes: bool) -> None:
+                     workspace: Path | None, assume_yes: bool,
+                     allow_unsandboxed_shell: bool = False,
+                     no_shell: bool = False) -> None:
     """`daemon run --plan <goal>`: draft the plan, persist it, STOP."""
     from .context import build_context
     from .plans import PlanStore, draft_plan
@@ -574,7 +576,9 @@ def _run_create_plan(goal: str, model: str | None, profile: str | None,
     try:
         ctx = build_context(workspace=workspace, config=config,
                             interactive=False, assume_yes=assume_yes,
-                            model_id=model, profile_id=profile)
+                            model_id=model, profile_id=profile,
+                            allow_unsandboxed_shell=allow_unsandboxed_shell,
+                            no_shell=no_shell)
     except DaemonError as exc:
         _fail(exc)
     try:
@@ -600,7 +604,8 @@ def _run_create_plan(goal: str, model: str | None, profile: str | None,
 
 def _run_execute_plan(plan_id: str, model: str | None, profile: str | None,
                       workspace: Path | None, assume_yes: bool,
-                      as_json: bool) -> None:
+                      as_json: bool, allow_unsandboxed_shell: bool = False,
+                      no_shell: bool = False) -> None:
     """`daemon run --execute-plan <id>`: load, re-hash, broker-approve,
     execute."""
     from .agent.planner import TaskTracker
@@ -618,7 +623,9 @@ def _run_execute_plan(plan_id: str, model: str | None, profile: str | None,
     try:
         ctx = build_context(workspace=workspace, config=config,
                             interactive=False, assume_yes=assume_yes,
-                            model_id=model, profile_id=profile)
+                            model_id=model, profile_id=profile,
+                            allow_unsandboxed_shell=allow_unsandboxed_shell,
+                            no_shell=no_shell)
     except DaemonError as exc:
         _fail(exc)
     if as_json:
@@ -703,14 +710,28 @@ def _run_execute_plan(plan_id: str, model: str | None, profile: str | None,
 @click.option("--json", "as_json", is_flag=True, help="Structured output")
 @click.option("--worktree", is_flag=True,
               help="Run in an isolated git worktree on a daemon/<task> branch")
+@click.option("--allow-unsandboxed-shell", "allow_unsandboxed_shell",
+              is_flag=True,
+              help="P0-1: when sandboxing was requested but no backend "
+                   "is available, run the shell tool unsandboxed anyway "
+                   "(same as DAEMON_ALLOW_UNSANDBOXED=1)")
+@click.option("--no-shell", is_flag=True,
+              help="P0-1: run without the shell tool (headless/CI); "
+                   "shell-requiring work refuses cleanly")
 @_workspace_option
 def run(task: str | None, model: str | None, profile: str | None,
         assume_yes: bool, as_json: bool, worktree: bool,
         workspace: Path | None, provider: str | None = None,
         plan_create: bool = False,
-        plan_execute: str | None = None) -> None:
+        plan_execute: str | None = None,
+        allow_unsandboxed_shell: bool = False,
+        no_shell: bool = False) -> None:
     """Run one task non-interactively, then exit."""
     from .context import attach_mcp_tools, build_context
+
+    if allow_unsandboxed_shell and no_shell:
+        raise click.UsageError(
+            "--allow-unsandboxed-shell and --no-shell cannot be combined.")
 
     if provider is not None:
         if provider != "demo":
@@ -741,13 +762,16 @@ def run(task: str | None, model: str | None, profile: str | None,
             if not task:
                 raise click.UsageError(
                     "--plan needs a goal: daemon run --plan '<goal>'")
-            _run_create_plan(task, model, profile, workspace, assume_yes)
+            _run_create_plan(task, model, profile, workspace, assume_yes,
+                             allow_unsandboxed_shell,
+                             no_shell)
             return
         if task:
             raise click.UsageError(
                 "--execute-plan <id> takes no TASK argument.")
         _run_execute_plan(plan_execute, model, profile, workspace,
-                          assume_yes, as_json)
+                          assume_yes, as_json, allow_unsandboxed_shell,
+                          no_shell)
         return
     if not task:
         raise click.UsageError("Missing argument 'TASK'.")
@@ -769,7 +793,9 @@ def run(task: str | None, model: str | None, profile: str | None,
     try:
         ctx = build_context(workspace=workspace, config=config,
                             interactive=False, assume_yes=assume_yes,
-                            model_id=model, profile_id=profile)
+                            model_id=model, profile_id=profile,
+                            allow_unsandboxed_shell=allow_unsandboxed_shell,
+                            no_shell=no_shell)
         from daemon.agent.runtime import AgentUI
 
         if ctx.model is not None and ctx.model.provider == "demo" \
@@ -803,6 +829,9 @@ def run(task: str | None, model: str | None, profile: str | None,
             "tool_calls": result.tool_calls,
             "permission_prompts": result.permission_prompts,
             "duration_s": round(result.duration_s, 3),
+            # P0-3: per-phase breakdown; the eval harness picks this up
+            # into the report's per-run timing (see evaluation._timing).
+            "timing": result.timing,
             "usage": ctx.session.usage.to_json(),
             "cost_usd": result.cost_usd,
             "files_changed": result.files_changed,
@@ -833,9 +862,17 @@ def run(task: str | None, model: str | None, profile: str | None,
 @click.option("--json", "as_json", is_flag=True, help="Structured output")
 @click.option("--worktree", is_flag=True,
               help="Run in an isolated git worktree on a daemon/<task> branch")
+@click.option("--allow-unsandboxed-shell", "allow_unsandboxed_shell",
+              is_flag=True,
+              help="P0-1: when sandboxing was requested but no backend "
+                   "is available, run the shell tool unsandboxed anyway "
+                   "(same as DAEMON_ALLOW_UNSANDBOXED=1)")
+@click.option("--no-shell", is_flag=True,
+              help="P0-1: run without the shell tool (headless/CI)")
 @_workspace_option
 def demo(task: str, assume_yes: bool, as_json: bool, worktree: bool,
-         workspace: Path | None) -> None:
+         workspace: Path | None, allow_unsandboxed_shell: bool = False,
+         no_shell: bool = False) -> None:
     """Run a task against the built-in SCRIPTED demo provider.
 
     Not a real model: deterministic, offline, no API key. It exercises
@@ -844,7 +881,9 @@ def demo(task: str, assume_yes: bool, as_json: bool, worktree: bool,
     """
     run.callback(task=task, model=None, profile=None,
                  assume_yes=assume_yes, as_json=as_json, worktree=worktree,
-                 workspace=workspace, provider="demo")
+                 workspace=workspace, provider="demo",
+                 allow_unsandboxed_shell=allow_unsandboxed_shell,
+                 no_shell=no_shell)
 
 
 @main.command("eval")
@@ -855,24 +894,99 @@ def demo(task: str, assume_yes: bool, as_json: bool, worktree: bool,
               default=None, help="Evaluation task JSON file")
 @click.option("--output", type=click.Path(dir_okay=False, path_type=Path),
               default=None, help="Write the JSON report to this path")
+@click.option("--report", "report_path",
+              type=click.Path(dir_okay=False, path_type=Path),
+              default=None, help="Write the JSON report to this path "
+              "(alias for --output)")
 def evaluate(target: tuple[str, ...], task_file: Path | None,
-             output: Path | None) -> None:
+             output: Path | None, report_path: Path | None) -> None:
     """Run repository-task evaluations and report quality and cost metrics."""
     from .evaluation import run_evaluations
 
+    if (output is not None and report_path is not None
+            and output.resolve() != report_path.resolve()):
+        raise click.UsageError(
+            f"--output {output} and --report {report_path} name different "
+            "paths; pass only one.")
+    report_file = report_path or output
     try:
         report = run_evaluations(
             target, task_file=task_file or (
                 Path(__file__).resolve().parent / "evals" / "tasks.json"))
     except (OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
+    # The suite kind is printed unambiguously (to stderr, so stdout stays
+    # parseable JSON when no report file is given): a "workflow" suite is
+    # scripted smoke tests and does not measure model intelligence.
+    kind = report.get("suite_kind", "coding")
+    note = report.get("suite_note") or (
+        "Workflow/smoke tests (scripted provider — does not measure "
+        "model intelligence)" if kind == "workflow"
+        else "Real coding tasks (fail-before / pass-after fixtures)")
+    click.echo(f"Suite kind: {kind} — {note}", err=True)
     rendered = json.dumps(report, indent=2)
-    if output is not None:
+    if report_file is not None:
         try:
-            output.write_text(rendered + "\n", encoding="utf-8")
+            report_file.write_text(rendered + "\n", encoding="utf-8")
         except OSError as exc:
             raise click.ClickException(
-                f"Cannot write report to {output}: {exc}") from exc
+                f"Cannot write report to {report_file}: {exc}") from exc
+    else:
+        click.echo(rendered)
+
+
+@main.command("compare")
+@click.option("--target", required=True,
+              help="PROFILE=MODEL_ID, as in `daemon eval` "
+                   "(demo=demo-scripted needs no key)")
+@click.option("--tasks", "task_file", type=click.Path(exists=True, dir_okay=False,
+                                                      path_type=Path),
+              default=None, help="Evaluation task JSON file")
+@click.option("--output", type=click.Path(dir_okay=False, path_type=Path),
+              default=None, help="Write the comparison JSON to this path")
+@click.option("--report", "report_path",
+              type=click.Path(dir_okay=False, path_type=Path),
+              default=None, help="Write the comparison JSON to this path "
+              "(alias for --output)")
+@click.option("--configs", default=None,
+              help="Comma-separated subset of rails-on,rails-off,bare "
+                   "(default: all three)")
+def compare_cmd(target: str, task_file: Path | None,
+                output: Path | None, report_path: Path | None,
+                configs: str | None) -> None:
+    """Run the same tasks under rails-on, rails-off and bare-model configs.
+
+    One comparison JSON: per-config pass rate, total time and cost,
+    rails fired, and tasks passing in one config but failing in another.
+    The bare config is one direct completion with no tools — it is
+    expected to score 0 on file-edit tasks; see daemon/compare.py.
+    """
+    from .compare import _CONFIG_ORDER, run_comparison
+
+    if (output is not None and report_path is not None
+            and output.resolve() != report_path.resolve()):
+        raise click.UsageError(
+            f"--output {output} and --report {report_path} name different "
+            "paths; pass only one.")
+    report_file = report_path or output
+    chosen = tuple(part.strip() for part in
+                   (configs or ",".join(_CONFIG_ORDER)).split(",")
+                   if part.strip())
+    try:
+        report = run_comparison(
+            target,
+            task_file=task_file or (
+                Path(__file__).resolve().parent / "evals" / "tasks.json"),
+            configs=chosen)
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    rendered = json.dumps(report, indent=2)
+    if report_file is not None:
+        try:
+            report_file.write_text(rendered + "\n", encoding="utf-8")
+        except OSError as exc:
+            raise click.ClickException(
+                f"Cannot write report to {report_file}: {exc}") from exc
     else:
         click.echo(rendered)
 

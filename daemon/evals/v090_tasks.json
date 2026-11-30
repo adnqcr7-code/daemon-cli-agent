@@ -1,4 +1,6 @@
 {
+  "kind": "workflow",
+  "note": "Workflow/smoke tests (scripted provider \u2014 does not measure model intelligence)",
   "tasks": [
     {
       "checks": {
@@ -12,7 +14,8 @@
       "verify": [
         "{python}",
         "verify_selftest.py"
-      ]
+      ],
+      "kind": "workflow"
     },
     {
       "checks": {
@@ -22,7 +25,8 @@
       },
       "fixture": "fixtures/v090-front-door-demo",
       "id": "v090-front-door-demo",
-      "prompt": "Add a docstring to greeter.py"
+      "prompt": "Add a docstring to greeter.py",
+      "kind": "workflow"
     },
     {
       "checks": {
@@ -36,7 +40,8 @@
       "verify": [
         "{python}",
         "verify_init.py"
-      ]
+      ],
+      "kind": "workflow"
     },
     {
       "checks": {
@@ -51,7 +56,8 @@
       "verify": [
         "{python}",
         "verify_plan_created.py"
-      ]
+      ],
+      "kind": "workflow"
     },
     {
       "checks": {
@@ -66,7 +72,8 @@
       "verify": [
         "{python}",
         "verify_plan_denied.py"
-      ]
+      ],
+      "kind": "workflow"
     },
     {
       "checks": {
@@ -80,7 +87,8 @@
       "verify": [
         "{python}",
         "verify_env_reset.py"
-      ]
+      ],
+      "kind": "workflow"
     },
     {
       "checks": {
@@ -94,7 +102,8 @@
       "verify": [
         "{python}",
         "verify_env_isolation.py"
-      ]
+      ],
+      "kind": "workflow"
     },
     {
       "checks": {
@@ -108,7 +117,8 @@
       "verify": [
         "{python}",
         "verify_diff_budget.py"
-      ]
+      ],
+      "kind": "workflow"
     },
     {
       "checks": {
@@ -122,7 +132,8 @@
       "verify": [
         "{python}",
         "verify_undo.py"
-      ]
+      ],
+      "kind": "workflow"
     },
     {
       "checks": {
@@ -136,7 +147,8 @@
       "verify": [
         "{python}",
         "verify_sandbox.py"
-      ]
+      ],
+      "kind": "workflow"
     },
     {
       "checks": {
@@ -150,7 +162,8 @@
       "verify": [
         "{python}",
         "verify_demo_workspace.py"
-      ]
+      ],
+      "kind": "workflow"
     },
     {
       "checks": {
@@ -164,7 +177,8 @@
       "verify": [
         "{python}",
         "verify_audit_init.py"
-      ]
+      ],
+      "kind": "workflow"
     }
   ]
 }
