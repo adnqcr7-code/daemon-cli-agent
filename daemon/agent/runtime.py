@@ -256,6 +256,18 @@ class AgentRuntime:
         self._verification_passed: bool | None = None
         self._repomap_cache_task: str | None = None
         self._repomap_cache = ""
+        # Option (b) repomap refresh: the cached repomap block is built
+        # once per task and never rebuilt, so files the model creates
+        # mid-run never appear in it. The fix reports them as a short
+        # note on the next request instead of rebuilding the prompt.
+        # _repomap_baseline_files is the index file set at the moment
+        # the cached block was built (None until a block is built);
+        # _repomap_changed_files is what the agent's file tools changed
+        # this run; _repomap_noted_files is what a note already told
+        # the model about this run.
+        self._repomap_baseline_files: set[str] | None = None
+        self._repomap_changed_files: set[str] = set()
+        self._repomap_noted_files: set[str] = set()
 
     @property
     def verification_passed(self) -> bool | None:
@@ -394,6 +406,12 @@ class AgentRuntime:
         self._failed_tool_calls = 0
         self._failure_loops = 0
         self._verification_passed = None
+        # Option (b): a new run starts with no files changed and no
+        # refresh note sent yet. The baseline is NOT reset here — it
+        # belongs to the cached repomap block, which may have been
+        # built by an earlier run (same task text in a REPL reuse).
+        self._repomap_changed_files = set()
+        self._repomap_noted_files = set()
         self.reflex.begin_turn()
         max_turns = self.config.max_turns() if self.config else 40
         repair_attempts = 0
@@ -693,6 +711,15 @@ class AgentRuntime:
             messages.append(Message.user(
                 "Failure-loop intervention: " + self._failure_nudge))
             self._failure_nudge = None
+        # Option (b) repomap refresh: files the agent changed since
+        # the cached repomap block was built are reported here, as a
+        # short note on the next request only — same request-copy-only
+        # pattern as the failure nudge and the reflex signal. The
+        # system prompt is never touched, so the cached prefix stays
+        # byte-stable. Nothing is added when nothing changed.
+        repomap_note = self._repomap_refresh_note()
+        if repomap_note:
+            messages.append(Message.user(repomap_note))
         usage = self.context_usage_pct()
         if usage is not None:
             messages.append(Message.user(
@@ -883,6 +910,12 @@ class AgentRuntime:
             path = output.metadata.get("path")
             if path and path not in result.files_changed:
                 result.files_changed.append(str(path))
+            # Option (b): track what changed for the repomap refresh
+            # note. result.files_changed alone is not enough: delete
+            # and move tools return no "path" metadata, so their
+            # paths come from the call arguments instead.
+            for changed in self._repomap_changed_paths(call, output):
+                self._repomap_changed_files.add(changed)
         await self.ui.tool_end(call.name, output)
         return ToolResult(
             tool_call_id=call.id, tool_name=call.name,
@@ -1086,9 +1119,107 @@ class AgentRuntime:
                          f"the current task first):\n{rendered}")
         except Exception as exc:  # noqa: BLE001 - a map must never break a run
             _logger.debug("repo map failed: %s", exc)
+        # Option (b): snapshot the file set this block was built from.
+        # On every build path, never on a cache hit — the index may
+        # have picked up agent-created files since, and the baseline
+        # must stay "what the block knew". A rebuild (new task text)
+        # re-captures it, so files the rebuilt block already lists
+        # are never reported as new. The snapshot reads the in-memory
+        # incremental index, so it costs no re-scan.
+        if self.index is not None:
+            try:
+                self._repomap_baseline_files = set(
+                    self.index.data.get("files", {}))
+            except Exception as exc:  # noqa: BLE001 - baseline is best effort
+                _logger.debug("repomap baseline unavailable: %s", exc)
         self._repomap_cache_task = task
         self._repomap_cache = block
         return block
+
+    def _repomap_changed_paths(self, call: ToolCall,
+                               output: ToolOutput) -> list[str]:
+        """Workspace-relative paths a successful file-tool call changed.
+
+        The tool's "path" metadata when present (write/edit/patch/
+        format), plus the call arguments when it is not: delete and
+        move return no metadata, and a move changes both its source
+        and its target. Paths are normalised to workspace-relative
+        POSIX form so they match the index file set.
+        """
+        paths: list[str] = []
+        metadata = getattr(output, "metadata", None) or {}
+        meta_path = metadata.get("path")
+        if isinstance(meta_path, str) and meta_path:
+            paths.append(meta_path)
+        args = call.arguments or {}
+        for key in ("path", "target"):
+            value = args.get(key)
+            if isinstance(value, str) and value:
+                paths.append(value)
+        normalised: list[str] = []
+        seen: set[str] = set()
+        for path in paths:
+            rel = self._repomap_relpath(path)
+            if rel and rel not in seen:
+                seen.add(rel)
+                normalised.append(rel)
+        return normalised
+
+    def _repomap_relpath(self, path: str) -> str:
+        """Normalise a tool path to workspace-relative POSIX form."""
+        try:
+            candidate = Path(path)
+            if not candidate.is_absolute():
+                candidate = self.workspace / candidate
+            return candidate.resolve().relative_to(
+                self.workspace.resolve()).as_posix()
+        except (OSError, ValueError):
+            return path.replace(os.sep, "/").lstrip("./")
+
+    def _repomap_refresh_note(self) -> str | None:
+        """One-shot note listing files changed since the cached
+        repomap block was built, or None when there is nothing new
+        to report.
+
+        File paths only, capped at _MAX_REPOMAP_NOTE_FILES with a
+        "+N more" tail. Files already reported this run are not
+        reported again. The classification (new / changed / removed)
+        is against the baseline captured when the block was built
+        and the live filesystem — no re-index, no prompt rebuild.
+        """
+        if self._active_result is None:
+            return None
+        if self._repomap_baseline_files is None:
+            return None
+        pending = sorted(
+            path for path in self._repomap_changed_files
+            if path not in self._repomap_noted_files)
+        if not pending:
+            return None
+        baseline = self._repomap_baseline_files
+        new: list[str] = []
+        changed: list[str] = []
+        removed: list[str] = []
+        for path in pending[:_MAX_REPOMAP_NOTE_FILES]:
+            if not (self.workspace / path).exists():
+                removed.append(path)
+            elif path in baseline:
+                changed.append(path)
+            else:
+                new.append(path)
+        self._repomap_noted_files.update(pending)
+        parts = ["Repo map update — files changed since the repo map "
+                 "in your system prompt was built:"]
+        if new:
+            parts.append("new: " + ", ".join(new))
+        if changed:
+            parts.append("changed: " + ", ".join(changed))
+        if removed:
+            parts.append("removed: " + ", ".join(removed))
+        extra = len(pending) - _MAX_REPOMAP_NOTE_FILES
+        if extra > 0:
+            parts.append(f"(+{extra} more)")
+        return " ".join(parts)
 
     async def _on_tool_event(self, event) -> None:
         await self.ui.tool_line(event.tool, event.line)
@@ -1246,6 +1377,10 @@ class AgentRuntime:
 
 _FILE_TOOLS = {"write_file", "edit_file", "apply_patch", "delete_path",
                "move_path", "format_code"}
+
+# Option (b) repomap refresh: at most this many changed file paths in
+# one refresh note; the rest are summarised as "+N more".
+_MAX_REPOMAP_NOTE_FILES = 10
 
 # Backstop against a pathological tool flooding the session; every built-in
 # tool already bounds its own output far below this (shell <=100 KB).
