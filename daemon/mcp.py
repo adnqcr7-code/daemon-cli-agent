@@ -29,6 +29,8 @@ import os
 import re
 import secrets
 import string
+import subprocess
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -36,6 +38,7 @@ from typing import Any
 import httpx
 
 from .errors import McpError
+from .http_client import async_client
 from .log import audit, get_logger
 from .security import redact
 from .tools.base import Tool, ToolContext, ToolOutput
@@ -76,10 +79,16 @@ class MCPClient:
         self.info = McpServerInfo()
         self.session_id: str | None = None
         self._next_id = 0
-        self._process: asyncio.subprocess.Process | None = None
+        # stdio transport is thread-based, not asyncio-subprocess based:
+        # callers connect, run the agent, and close in *different* event
+        # loops (asyncio.run per phase), and an asyncio subprocess
+        # transport dies with the loop that created it.
+        self._process: subprocess.Popen | None = None
         self._http: httpx.AsyncClient | None = None
-        self._pending: dict[int, asyncio.Future] = {}
-        self._reader_task: asyncio.Task | None = None
+        self._pending: dict[int, tuple[asyncio.AbstractEventLoop,
+                                       asyncio.Future]] = {}
+        self._reader_thread: threading.Thread | None = None
+        self._write_lock = threading.Lock()
         self._initialized = False
 
     # ------------------------------------------------------------ lifecycle
@@ -108,14 +117,14 @@ class MCPClient:
         return self.info
 
     async def close(self) -> None:
-        if self._reader_task is not None:
-            self._reader_task.cancel()
-        if self._process is not None and self._process.returncode is None:
+        if self._process is not None and self._process.poll() is None:
             try:
-                self._process.stdin.close() if self._process.stdin else None
-                await asyncio.wait_for(self._process.wait(), 3)
-            except TimeoutError:
+                if self._process.stdin:
+                    self._process.stdin.close()
+                self._process.wait(timeout=3)
+            except (OSError, subprocess.TimeoutExpired):
                 self._process.kill()
+        self._process = None
         if self._http is not None:
             if self.session_id and self.url:
                 try:  # best-effort session shutdown
@@ -123,6 +132,7 @@ class MCPClient:
                 except httpx.HTTPError:
                     pass
             await self._http.aclose()
+            self._http = None
 
     # --------------------------------------------------------------- tools
 
@@ -213,59 +223,76 @@ class MCPClient:
     async def _notify(self, method: str) -> None:
         payload = {"jsonrpc": "2.0", "method": method}
         if self.command:
-            await self._ensure_process()
-            assert self._process and self._process.stdin
-            self._process.stdin.write(
-                (json.dumps(payload) + "\n").encode())
-            await self._process.stdin.drain()
+            self._ensure_process()
+            self._write_line(payload)
         else:
             await self._http_post(payload)
 
     # -- stdio ---------------------------------------------------------------
 
-    async def _ensure_process(self) -> None:
-        if self._process is not None and self._process.returncode is None:
+    def _ensure_process(self) -> None:
+        if self._process is not None and self._process.poll() is None:
             return
         env = {**os.environ, **_resolve_env(self.env)}
         try:
-            self._process = await asyncio.create_subprocess_exec(
-                self.command, *self.args,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+            self._process = subprocess.Popen(
+                [self.command, *self.args],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
                 env=env,
             )
         except (OSError, FileNotFoundError) as exc:
             raise McpError(f"Cannot start MCP server: {exc}") from exc
-        self._reader_task = asyncio.create_task(self._stdio_reader())
+        self._reader_thread = threading.Thread(
+            target=self._stdio_reader, name="mcp-stdio-reader",
+            daemon=True)
+        self._reader_thread.start()
 
-    async def _stdio_reader(self) -> None:
-        assert self._process and self._process.stdout
-        while True:
-            line = await self._process.stdout.readline()
-            if not line:
-                break
-            text = line.decode("utf-8", errors="replace").strip()
+    def _write_line(self, payload: dict) -> None:
+        assert self._process and self._process.stdin
+        with self._write_lock:
+            self._process.stdin.write(
+                (json.dumps(payload) + "\n").encode())
+            self._process.stdin.flush()
+
+    def _stdio_reader(self) -> None:
+        process = self._process
+        assert process and process.stdout
+        for raw_line in process.stdout:
+            text = raw_line.decode("utf-8", errors="replace").strip()
             if not text:
                 continue
             try:
                 message = json.loads(text)
             except json.JSONDecodeError:
-                _logger.debug("mcp stdio non-JSON line: %s", redact(text[:120]))
+                _logger.debug("mcp stdio non-JSON line: %s",
+                              redact(text[:120]))
                 continue
             request_id = message.get("id")
             if isinstance(request_id, int) and request_id in self._pending:
-                self._pending[request_id].set_result(message)
-                del self._pending[request_id]
+                loop, future = self._pending.pop(request_id)
+
+                def _deliver(future=future, message=message) -> None:
+                    if not future.done():
+                        future.set_result(message)
+
+                try:
+                    loop.call_soon_threadsafe(_deliver)
+                except RuntimeError:
+                    pass  # caller's loop already closed
 
     async def _stdio_roundtrip(self, payload: dict,
                                timeout: float | None) -> dict:
-        await self._ensure_process()
-        assert self._process and self._process.stdin
-        future: asyncio.Future = asyncio.get_running_loop().create_future()
-        self._pending[payload["id"]] = future
-        self._process.stdin.write((json.dumps(payload) + "\n").encode())
-        await self._process.stdin.drain()
+        self._ensure_process()
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future = loop.create_future()
+        self._pending[payload["id"]] = (loop, future)
+        try:
+            self._write_line(payload)
+        except (OSError, BrokenPipeError) as exc:
+            self._pending.pop(payload["id"], None)
+            raise McpError(f"MCP server pipe closed: {exc}") from exc
         try:
             return await asyncio.wait_for(
                 future, timeout or self.request_timeout)
@@ -279,7 +306,7 @@ class MCPClient:
 
     async def _http_client(self) -> httpx.AsyncClient:
         if self._http is None or self._http.is_closed:
-            self._http = httpx.AsyncClient(
+            self._http = async_client(
                 timeout=httpx.Timeout(self.request_timeout, connect=10.0),
                 follow_redirects=True)
         return self._http
@@ -576,7 +603,7 @@ def parse_resource_metadata(header_value: str) -> str | None:
 
 async def discover_oauth_endpoints(metadata_uri: str) -> dict:
     """Fetch RFC 8414-style authorization server metadata."""
-    async with httpx.AsyncClient(timeout=15.0) as client:
+    async with async_client(timeout=15.0) as client:
         response = await client.get(metadata_uri)
     if response.status_code >= 400:
         raise McpError(f"OAuth metadata unavailable (HTTP {response.status_code})")

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .config import Config, daemon_home
 from .errors import DaemonError
+from .http_client import async_client
 from .log import get_logger
 
 _logger = get_logger("doctor")
@@ -400,7 +401,7 @@ def _check_network(report: Report, config: Config) -> None:
                 import httpx
 
                 async def _probe() -> int:
-                    async with httpx.AsyncClient(
+                    async with async_client(
                             timeout=httpx.Timeout(10.0)) as client:
                         response = await client.get(url)
                         return response.status_code

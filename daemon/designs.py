@@ -29,6 +29,7 @@ import httpx
 
 from .config import daemon_home
 from .errors import DesignError
+from .http_client import async_client
 from .log import get_logger
 from .security import scan_injection
 
@@ -410,7 +411,7 @@ class BitonClient:
 
     async def _fetch_html(self) -> str:
         try:
-            async with httpx.AsyncClient(timeout=_TIMEOUT,
+            async with async_client(timeout=_TIMEOUT,
                                          follow_redirects=True,
                                          headers={"User-Agent": _UA}) as client:
                 response = await client.get(self.base_url + "/")
