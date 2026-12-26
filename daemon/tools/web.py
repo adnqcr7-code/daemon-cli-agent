@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import httpx
 
 from ..errors import ToolError
+from ..http_client import async_client
 from ..log import get_logger
 from ..security import scan_injection_chunked
 from .base import Tool, ToolContext, ToolOutput
@@ -159,7 +160,7 @@ def _unwrap_ddg(href: str) -> str:
 
 
 async def _search_duckduckgo(query: str, limit: int) -> list[dict[str, str]]:
-    async with httpx.AsyncClient(timeout=_TIMEOUT, headers={"User-Agent": _UA},
+    async with async_client(timeout=_TIMEOUT, headers={"User-Agent": _UA},
                                  follow_redirects=True) as client:
         response = await client.post("https://html.duckduckgo.com/html/",
                                      data={"q": query})
@@ -172,7 +173,7 @@ async def _search_duckduckgo(query: str, limit: int) -> list[dict[str, str]]:
 
 
 async def _search_searxng(url: str, query: str, limit: int) -> list[dict[str, str]]:
-    async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+    async with async_client(timeout=_TIMEOUT) as client:
         response = await client.get(url.rstrip("/") + "/search",
                                     params={"q": query, "format": "json"})
     if response.status_code >= 400:
@@ -186,7 +187,7 @@ async def _search_searxng(url: str, query: str, limit: int) -> list[dict[str, st
 
 
 async def _search_tavily(api_key: str, query: str, limit: int) -> list[dict[str, str]]:
-    async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+    async with async_client(timeout=_TIMEOUT) as client:
         response = await client.post("https://api.tavily.com/search", json={
             "api_key": api_key, "query": query, "max_results": limit})
     if response.status_code >= 400:
@@ -198,7 +199,7 @@ async def _search_tavily(api_key: str, query: str, limit: int) -> list[dict[str,
 
 
 async def _search_serper(api_key: str, query: str, limit: int) -> list[dict[str, str]]:
-    async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+    async with async_client(timeout=_TIMEOUT) as client:
         response = await client.post(
             "https://google.serper.dev/search", json={"q": query, "num": limit},
             headers={"X-API-KEY": api_key})
@@ -211,7 +212,7 @@ async def _search_serper(api_key: str, query: str, limit: int) -> list[dict[str,
 
 
 async def _search_brave(api_key: str, query: str, limit: int) -> list[dict[str, str]]:
-    async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+    async with async_client(timeout=_TIMEOUT) as client:
         response = await client.get(
             "https://api.search.brave.com/res/v1/web/search",
             params={"q": query, "count": limit},
@@ -317,7 +318,7 @@ class WebFetchTool(Tool):
         if ctx.config is not None:
             limit_kb = int(ctx.config.get("research.fetch_limit_kb") or 48)
         max_chars = int(args.get("max_chars") or limit_kb * 1024 // 2)
-        async with httpx.AsyncClient(
+        async with async_client(
                 timeout=_TIMEOUT, headers={"User-Agent": _UA},
                 follow_redirects=True) as client:
             response = await client.get(url)
