@@ -20,6 +20,7 @@ import httpx
 
 from ..config import Config
 from ..errors import ProviderError
+from ..http_client import async_client
 from ..log import get_logger
 from .catalog import ProviderDescriptor
 from .types import ChatRequest, Message, RemoteModel, StreamEvent, Usage
@@ -70,7 +71,7 @@ class ProviderAdapter(ABC):
 
     def _client_http(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(
+            self._client = async_client(
                 timeout=self._timeouts(),
                 headers={"User-Agent": self._user_agent(), **self.auth_headers(),
                          **self._extra_headers},
