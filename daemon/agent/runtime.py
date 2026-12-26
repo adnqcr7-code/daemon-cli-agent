@@ -922,6 +922,20 @@ class AgentRuntime:
             content=self._fence(call.name, output), is_error=output.is_error)
 
     async def _resolve_approval(self, decision):
+        if getattr(self.permissions, "assume_yes", False):
+            # --yes: the user pre-approved ASK decisions for this run.
+            # Without this, non-interactive runs denied every ASK tool
+            # (e.g. trusted MCP tools) despite the explicit flag.
+            decision.effect = Effect.ALLOW
+            audit("permission-assumed-yes", tool=decision.tool,
+                  detail=decision.summary)
+            self._event("permission.decided", {
+                "tool": decision.tool, "effect": decision.effect.value,
+                "target": (decision.files[0] if decision.files else "-"),
+                "reason": decision.reasons[0] if decision.reasons
+                          else "default policy",
+                "key": decision.key, "via": "assume-yes"})
+            return decision
         try:
             approved, remember = await self.ui.approval(decision)
         except Exception:  # noqa: BLE001 - UI failure must fail closed
