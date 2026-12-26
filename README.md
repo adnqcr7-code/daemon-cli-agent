@@ -2,7 +2,7 @@
 
 [![M8ven Score](https://m8ven.ai/badge/mcp/adnqcr7-code-daemon-cli-agent-1x875n?v=2150a3625d7b0fd5ae6d622c21735f50)](https://m8ven.ai/mcp/adnqcr7-code-daemon-cli-agent-1x875n?s=readme)
 
-**An open-source, provider-agnostic AI engineering agent, now as a desktop app.**
+**An open-source, provider-agnostic AI engineering agent for your terminal.**
 
 Daemon is not a chatbot wrapper. It is an autonomous engineering agent that
 understands real repositories, plans substantial work, edits code, runs
@@ -443,6 +443,3 @@ comparison on Kaggle (Benchmarks Model Proxy): see
 MIT — see [LICENSE](LICENSE). Third-party components: see
 [docs/third-party.md](docs/third-party.md).
 
-## Desktop application (Tauri, Arch Linux)
-
-The repository includes a native desktop app in [`desktop/`](desktop/), built with a Rust/Tauri shell around the existing Python agent. See [`DESKTOP-ARCH.md`](DESKTOP-ARCH.md) for the Arch Linux setup and security boundaries. The desktop UI does not replace the CLI or duplicate its credentials and permissions.
