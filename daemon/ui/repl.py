@@ -166,6 +166,18 @@ class Repl:
             from prompt_toolkit.completion import WordCompleter
             from prompt_toolkit.history import FileHistory
 
+            from prompt_toolkit.formatted_text import HTML
+
+            def _toolbar():
+                model = self.ctx.model
+                left = "build"
+                if model is not None:
+                    left += f" · {model.model_id} · {model.provider}"
+                return HTML(
+                    f" <b>{left}</b>"
+                    "   <ansigray>/help commands · tab complete · "
+                    "ctrl-d exit</ansigray>")
+
             return PromptSession(
                 history=FileHistory(str(self.ctx.home / "history")),
                 completer=WordCompleter(
@@ -173,6 +185,10 @@ class Repl:
                     sentence=True),
                 auto_suggest=AutoSuggestFromHistory(),
                 enable_history_search=True,
+                placeholder=HTML(
+                    '<ansigray>Ask anything... "Fix a bug in this repo"'
+                    "</ansigray>"),
+                bottom_toolbar=_toolbar,
             )
         except Exception:  # noqa: BLE001 - graceful degradation
             return None
@@ -206,6 +222,7 @@ class Repl:
     # ------------------------------------------------------------- agent turn
 
     def _turn(self, text: str) -> None:
+        self.renderer.user_echo(text)
         task = self._loop.create_task(self._run_turn(text))
         try:
             self._loop.run_until_complete(asyncio.shield(task))

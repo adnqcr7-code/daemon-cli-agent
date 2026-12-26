@@ -32,6 +32,28 @@ _GLYPHS = {
 }
 
 
+# Block-pixel DAEMON wordmark, in the spirit of modern coding-agent CLIs:
+# chunky square letters, bright top half, grey bottom half.
+_LOGO_GLYPHS = {
+    "D": ("████ ", "█   █", "█   █", "█   █", "████ "),
+    "A": (" ███ ", "█   █", "█████", "█   █", "█   █"),
+    "E": ("█████", "█    ", "████ ", "█    ", "█████"),
+    "M": ("█   █", "██ ██", "█ █ █", "█   █", "█   █"),
+    "O": (" ███ ", "█   █", "█   █", "█   █", " ███ "),
+    "N": ("█   █", "██  █", "█ █ █", "█  ██", "█   █"),
+}
+
+
+def _logo_lines(word: str = "DAEMON", *, scale: int = 2) -> list[str]:
+    rows = []
+    for row in range(5):
+        line = " ".join(_LOGO_GLYPHS[letter][row] for letter in word)
+        if scale == 2:
+            line = "".join(char * 2 for char in line)
+        rows.append(line.rstrip())
+    return rows
+
+
 class Renderer(AgentUI):
     def __init__(self, theme: Theme, *, stream: IO | None = None,
                  plain: bool = False, show_tool_output: bool = True,
@@ -85,19 +107,52 @@ class Renderer(AgentUI):
             self.print(f"daemon ({mode} mode)"
                        + (f" - {model.model_id}" if model else ""))
             return
-        title = Text()
-        title.append("DAEMON", style=f"bold {self.theme.style('accent')}")
-        subtitle = "the engineering agent"
-        body = [f"{subtitle}"]
+        width = self.console.width or 80
+        scale = 2 if width >= 76 else 1
+        lines = _logo_lines(scale=scale)
+        logo_width = max(len(line) for line in lines)
+        pad = " " * max(0, (width - logo_width) // 2)
+        # Bright top half, grey bottom half - the two-tone block look.
+        row_styles = [self.theme.style("accent"), self.theme.style("accent"),
+                      self.theme.style("muted"), "grey42", "grey42"]
+        frame_width = logo_width + 8
+        frame_pad = " " * max(0, (width - frame_width) // 2)
+        border = self.theme.style("border")
+        self.console.print()
+        self.console.print(
+            Text(frame_pad + "┌" + "─" * (frame_width - 2) + "┐",
+                 style=border), markup=False, highlight=False)
+        self.console.print(
+            Text(frame_pad + "│" + " " * (frame_width - 2) + "│",
+                 style=border), markup=False, highlight=False)
+        for line, style in zip(lines, row_styles):
+            inner = "   " + line.ljust(logo_width) + "   "
+            row = Text(frame_pad, style=border)
+            row.append("│", style=border)
+            row.append(inner, style=f"bold {style}")
+            row.append("│", style=border)
+            self.console.print(row, markup=False, highlight=False)
+        self.console.print(
+            Text(frame_pad + "│" + " " * (frame_width - 2) + "│",
+                 style=border), markup=False, highlight=False)
+        self.console.print(
+            Text(frame_pad + "└" + "─" * (frame_width - 2) + "┘",
+                 style=border), markup=False, highlight=False)
+        self.console.print()
+        tagline = "the engineering agent"
+        self.console.print(
+            Text(tagline.center(width), style=self.theme.style("muted")),
+            markup=False, highlight=False)
+        meta = [mode]
         if model:
-            body.append(f"model   {model.model_id}")
-            body.append(f"provider {model.provider}")
-        if mode:
-            body.append(f"mode    {mode}")
-        self.console.print(Panel(
-            "\n".join(body), title=title, border_style=self.theme.style("border"),
-            subtitle=Text(f"daemon v{_version()}", style=self.theme.style("muted")),
-            subtitle_align="right"))
+            meta.append(model.model_id)
+            meta.append(model.provider)
+        meta.append(f"daemon v{_version()}")
+        self.console.print(
+            Text(" · ".join(meta).center(width),
+                 style=self.theme.style("dim")),
+            markup=False, highlight=False)
+        self.console.print()
 
     # ------------------------------------------------------------ agent UI
 
@@ -109,17 +164,33 @@ class Renderer(AgentUI):
     async def text_done(self) -> None:
         self.console.print()
 
+    def user_echo(self, text: str) -> None:
+        """The user's message, opencode-style: accent bar, bold text."""
+        if self.plain:
+            self.print(f"> {text}")
+            return
+        self.console.print()
+        for index, part in enumerate(redact(text).splitlines() or [""]):
+            row = Text("┃ ", style=self.theme.style("accent"))
+            row.append(part, style="bold" if index == 0 else "")
+            self.console.print(row, markup=False, highlight=False)
+        self.console.print()
+
     async def tool_start(self, name: str, summary: str) -> None:
-        glyph = self._g("tool")
-        self.line("tool", f"{glyph} {name}" + (f"  {summary}" if summary else ""))
+        row = Text("  ⚙ ", style=self.theme.style("dim"))
+        row.append(name, style=self.theme.style("tool"))
+        if summary:
+            row.append(f"  {redact(summary)}",
+                       style=self.theme.style("muted"))
+        self.console.print(row, markup=False, highlight=False)
 
     async def tool_end(self, name: str, output: ToolOutput) -> None:
+        # Success is silent (the ⚙ line already said what ran, diffs
+        # still render below); only failures get their own line.
         if output.is_error:
             self.line("tool_err",
-                      f"{self._g('fail')} {name} failed: "
+                      f"  {self._g('fail')} {name} failed: "
                       f"{output.content.splitlines()[0] if output.content else ''}")
-        else:
-            self.line("tool_ok", f"{self._g('done')} {name} ok")
         # Consume ToolOutput.display (§2.5): the diff the edit
         # reported, truncated to the same budget as the ASK preview.
         if (not output.is_error and output.display
@@ -141,12 +212,12 @@ class Renderer(AgentUI):
             parts.append(f"${cost_usd:.4f}")
         if cumulative_cost:
             parts.append(f"session ${cumulative_cost:.2f}")
-        self.line("usage", f"{self._g('spark')} " + " · ".join(parts))
+        self.line("usage", f"  {self._g('spark')} " + " · ".join(parts))
 
     async def notice(self, message: str, level: str = "info") -> None:
-        role = {"info": "muted", "warn": "warn", "error": "error",
-                "success": "success"}.get(level, "muted")
-        self.line(role, f"{self._g('bullet')} {message}")
+        role = {"info": "dim", "warn": "warn", "error": "error",
+                "success": "success"}.get(level, "dim")
+        self.line(role, f"  {self._g('bullet')} {message}")
 
     async def approval(self, decision: Decision) -> tuple[bool, bool]:
         return self.approve(decision)
