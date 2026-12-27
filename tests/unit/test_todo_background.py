@@ -6,8 +6,8 @@ import time
 from types import SimpleNamespace
 
 import pytest
-
 from conftest import run
+
 from daemon.errors import ToolError
 from daemon.sandbox import ShellPolicy
 from daemon.tools import default_registry

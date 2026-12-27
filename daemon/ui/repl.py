@@ -195,9 +195,8 @@ class Repl:
             from prompt_toolkit import PromptSession
             from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
             from prompt_toolkit.completion import WordCompleter
-            from prompt_toolkit.history import FileHistory
-
             from prompt_toolkit.formatted_text import HTML
+            from prompt_toolkit.history import FileHistory
 
             def _toolbar():
                 model = self.ctx.model
@@ -216,7 +215,7 @@ class Repl:
 
             @bindings.add("s-tab")
             def _cycle_mode(event):
-                mode = self.ctx.permissions.cycle_mode()
+                self.ctx.permissions.cycle_mode()
                 event.app.invalidate()
 
             return PromptSession(

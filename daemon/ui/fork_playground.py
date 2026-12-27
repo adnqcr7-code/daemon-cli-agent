@@ -7,17 +7,15 @@ TTY: differential stage playback. Pipe: labelled frame blocks.
 from __future__ import annotations
 
 import time
-from typing import Optional
 
 from rich.console import Console
 from rich.text import Text
 
-from .fork_studio import (STATE_MAP, studio_fps, studio_frame_count,
-                          studio_lines, studio_names)
+from .fork_studio import STATE_MAP, studio_fps, studio_frame_count, studio_lines, studio_names
 
 
-def run_preview(name: Optional[str] = None, speed: float = 1.0,
-                agents: int = 0, console: Optional[Console] = None) -> int:
+def run_preview(name: str | None = None, speed: float = 1.0,
+                agents: int = 0, console: Console | None = None) -> int:
     """Preview Fork animations. Returns a process-style exit code."""
     console = console or Console()
     available = studio_names()

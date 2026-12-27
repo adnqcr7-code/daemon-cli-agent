@@ -29,7 +29,8 @@ import os
 import random
 import threading
 import time
-from typing import Any, Iterable, Optional
+from collections.abc import Iterable
+from typing import Any
 
 from rich.style import Style
 from rich.text import Text
@@ -43,9 +44,9 @@ except Exception:  # pragma: no cover - exercised only pre-integration
 
 # Test/override hooks: when set (not None / non-empty) these win over
 # fork_sprites, which lets tests inject tiny fake animations.
-ANIMATIONS: Optional[dict] = None
-LOOPS: Optional[set] = None
-IDLE_VARIANTS: Optional[list] = None
+ANIMATIONS: dict | None = None
+LOOPS: set | None = None
+IDLE_VARIANTS: list | None = None
 
 MAX_FPS = 24.0
 #: Animations that lower-priority requests may not interrupt.
@@ -166,7 +167,7 @@ class ForkStage:
         self.console = console
         self.height = max(1, int(height))
         self._lock = threading.RLock()
-        self._previous: Optional[list[str]] = None
+        self._previous: list[str] | None = None
         self._static_printed = False
 
     # ------------------------------------------------------------- tty
@@ -265,9 +266,9 @@ class ForkAnimator:
     """Priority-based Fork animation playback on a ForkStage."""
 
     def __init__(self, stage: ForkStage, speed: float = 1.0,
-                 reduced_motion: Optional[bool] = None,
+                 reduced_motion: bool | None = None,
                  idle_enabled: bool = True,
-                 rng: Optional[random.Random] = None) -> None:
+                 rng: random.Random | None = None) -> None:
         self.stage = stage
         self.speed = max(0.05, float(speed))
         if reduced_motion is None:
@@ -279,10 +280,10 @@ class ForkAnimator:
         self._rng = rng or random.Random()
 
         self._cond = threading.Condition()
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
         self._shutdown = False
-        self._request: Optional[dict] = None
-        self._current: Optional[str] = None
+        self._request: dict | None = None
+        self._current: str | None = None
         self._current_priority = -10**9
         self._playing = False
         self._generation = 0
@@ -294,7 +295,7 @@ class ForkAnimator:
 
     # ---------------------------------------------------------- status
     @property
-    def current(self) -> Optional[str]:
+    def current(self) -> str | None:
         with self._cond:
             return self._current if self._playing else None
 
@@ -303,7 +304,7 @@ class ForkAnimator:
         with self._cond:
             return self._playing
 
-    def wait(self, timeout: Optional[float] = None) -> bool:
+    def wait(self, timeout: float | None = None) -> bool:
         """Wait until no (non-idle) animation is playing."""
         deadline = None if timeout is None else time.monotonic() + timeout
         with self._cond:
@@ -342,7 +343,7 @@ class ForkAnimator:
 
     # ------------------------------------------------------------- play
     def play(self, name: str, priority: int = 0,
-             loop: Optional[bool] = None) -> bool:
+             loop: bool | None = None) -> bool:
         """Request an animation. False if unknown or out-prioritized.
 
         Higher/equal priority interrupts the current animation;
@@ -408,7 +409,7 @@ class ForkAnimator:
 
     # ------------------------------------------------------------ agents
     def set_agents(self, count: int,
-                   states: Optional[list[str]] = None) -> None:
+                   states: list[str] | None = None) -> None:
         """Show mini-Fork clones for active sub-agents (cap 6 + '+N')."""
         count = max(0, int(count))
         states = list(states or [])

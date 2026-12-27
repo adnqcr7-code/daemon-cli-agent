@@ -207,9 +207,10 @@ def test_eval_runs_packaged_tasks_and_reports_metrics(
 
     result = _invoke(runner, "eval", "--target", "=mock-coder",
                      "--tasks", str(task_file))
-    report = json.loads(result.output)
+    report = json.loads(result.stdout)
 
-    assert report["summary"] == {"passed": 1, "total": 1, "pass_rate": 1.0}
+    assert report["summary"] == {
+        "passed": 1, "strict_passed": 1, "total": 1, "pass_rate": 1.0}
     for run in report["runs"]:
         assert run["provider"] == "openai"
         assert run["model"] == "mock-coder"

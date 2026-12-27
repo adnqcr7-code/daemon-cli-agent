@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import re
+from contextlib import contextmanager
 from typing import Any
 
 import httpx
@@ -33,9 +34,6 @@ def _sanitize_no_proxy(value: str) -> str:
         if entry:
             entries.append(entry)
     return ",".join(entries)
-
-
-from contextlib import contextmanager
 
 
 @contextmanager

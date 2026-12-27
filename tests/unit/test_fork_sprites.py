@@ -1,6 +1,12 @@
 from daemon.ui.fork_sprites import (
-    ANIMATIONS, CANVAS_H, CANVAS_W, IDLE_VARIANTS, LOOPS, PALETTE,
-    ForkPose, render_fork,
+    ANIMATIONS,
+    CANVAS_H,
+    CANVAS_W,
+    IDLE_VARIANTS,
+    LOOPS,
+    PALETTE,
+    ForkPose,
+    render_fork,
 )
 
 REQUIRED = [
@@ -126,5 +132,6 @@ def test_startup_walks_in_and_shutdown_dissolves():
     assert ANIMATIONS["shutdown"][-1][0].get("offset_x", 0) > 0
     last = render_fork(ForkPose(**ANIMATIONS["shutdown"][-1][0]))
     first = render_fork(ForkPose(**ANIMATIONS["shutdown"][0][0]))
-    filled = lambda rows: sum(ch != "." for r in rows for ch in r)
+    def filled(rows):
+        return sum(ch != "." for r in rows for ch in r)
     assert filled(last) < filled(first)

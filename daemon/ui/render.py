@@ -113,7 +113,6 @@ class Renderer(AgentUI):
                        + (f" - {model.model_id}" if model else ""))
             return
         width = self.console.width or 80
-        border = self.theme.style("border")
         row_styles = [self.theme.style("accent"), self.theme.style("accent"),
                       self.theme.style("muted"), "grey42", "grey42"]
         meta = [mode]
@@ -129,6 +128,7 @@ class Renderer(AgentUI):
             # terminal paint half-drawn logos, which flickered.
             import sys
             import time
+
             from .motion import (
                 CLEAR_EOL,
                 HIDE_CURSOR,
@@ -300,8 +300,7 @@ class Renderer(AgentUI):
             return
         try:
             from .fork_engine import ForkStage
-            from .fork_studio import (studio_fps, studio_frame_count,
-                                      studio_lines)
+            from .fork_studio import studio_fps, studio_frame_count, studio_lines
             count = studio_frame_count(name)
             fps = studio_fps(name)
             # Cap one-shots so Fork never blocks the CLI for long:
@@ -340,11 +339,9 @@ class Renderer(AgentUI):
         self._fork_loop_stop = stop
 
         def _play():
-            import time
             try:
                 from .fork_engine import ForkStage
-                from .fork_studio import (studio_fps, studio_frame_count,
-                                          studio_lines)
+                from .fork_studio import studio_fps, studio_frame_count, studio_lines
                 count = studio_frame_count(name)
                 fps = studio_fps(name)
                 stage = ForkStage(self.console,

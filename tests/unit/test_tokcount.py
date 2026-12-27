@@ -4,8 +4,7 @@ import asyncio
 import httpx
 import pytest
 
-from daemon.tokcount import (TokenCountError, count_tokens,
-                             provider_for_model, providers)
+from daemon.tokcount import TokenCountError, count_tokens, provider_for_model, providers
 
 
 def _transport(payload, seen):

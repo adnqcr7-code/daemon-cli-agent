@@ -216,7 +216,10 @@ def test_doctor_reports_shell_and_classifier_rows(tmp_path, no_backend):
 
 
 def test_doctor_reports_shell_enabled_when_backend_present(tmp_path):
-    report = run_doctor(_config(True), tmp_path)
+    cfg = _config(True)
+    if not sandbox_module.sandbox_status(cfg).active:
+        pytest.skip("no bwrap sandbox backend available on this host")
+    report = run_doctor(cfg, tmp_path)
     shell_rows = _rows(report, "shell tool")
     assert shell_rows
     assert shell_rows[0][0] == "ok"
