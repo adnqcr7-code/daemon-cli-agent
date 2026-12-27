@@ -131,8 +131,9 @@ def test_container_probe_failure_is_honest(monkeypatch) -> None:
 
 def test_bwrap_backend_live(tmp_path) -> None:
     """The real bwrap backend on this host: denied read, secret env
-    absent, trivial command works. (Filesystem-only here: the kernel
-    rejects --unshare-net, so network_isolated is False.)"""
+    absent, trivial command works. network_isolated is host-dependent:
+    some kernels reject --unshare-net (filesystem-only, False), others
+    allow it (True, e.g. GitHub runners) — either is correct here."""
     workspace = tmp_path / "ws"
     workspace.mkdir()
     backend = BwrapBackend()
@@ -140,7 +141,7 @@ def test_bwrap_backend_live(tmp_path) -> None:
         pytest.skip("bwrap not available on this host")
     ok, _detail = backend.probe()
     assert ok
-    assert backend.network_isolated is False
+    assert isinstance(backend.network_isolated, bool)
     secret = tmp_path / "outside-secret.txt"
     secret.write_text("bwrap-secret-marker", encoding="utf-8")
     result = backend.run(f"cat {secret}", cwd=workspace, timeout=30)
