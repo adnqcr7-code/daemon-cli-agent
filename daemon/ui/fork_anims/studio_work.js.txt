@@ -1,0 +1,138 @@
+// Fork studio — WORK group, human-feel pass (Idle, Thinking, Coding,
+// Reading files, Searching). Splice into AN replacing the originals.
+// Helpers in scope: S(t,k) sine, r round, A abs, at(t,a,b), grip, glyph,
+// R, px, paper, desk. Pose: x,y,sq,lean,eye,look,hl,hr,fl,fr,droop,perk,mouth,tail.
+
+['Idle',48,10,(t,i)=>{
+ // Irregular breathing: two detuned sines + one deeper breath/sigh.
+ const br=S(t,1.7)*.55+S(t,2.9)*.3, sigh=at(t,.58,.72)?S((t-.58)/.14)*1.1:0;
+ // Gaze story: centre -> glance right (blink first) -> drift back ->
+ // glance left-down -> settle. Eyes move, lean follows 3 frames later.
+ const gaze=t<.3?[0,0]:t<.34?[0,0]:t<.52?[2,0]:t<.6?[1,0]:t<.8?[-2,1]:[-1,0];
+ const lean=t<.36?0:t<.56?1:t<.66?0:t<.86?-1:0;
+ const blink=(i==14||i==15||i==28||i==38||i==39); // double-blink at 38-39
+ return{sq:r(br+sigh-(at(t,.72,.8)?1:0)),x:at(t,.66,.9)?-1:0,
+  eye:blink?'closed':at(t,.58,.72)?'half':'open',look:gaze,lean,
+  droop:at(t,.58,.72)?1:0,perk:at(t,.34,.44)?1:0,
+  mouth:at(t,.72,.8)?2:0,
+  hl:[0,r(S(t,1.7))],hr:[0,r(S(t-.04,1.7))], // hands lag breath, asymmetric
+  fl:[0,at(t,.82,.9)&&i%4<2?1:0],fr:[0,0],   // idle foot tap, one foot only
+  tail:[r(S(t,1.3)*2),r(S(t-.06,1.3)*2)]}}], // tail trails the breath
+
+['Thinking',60,12,(t,i)=>{
+ if(t<.3){ // pondering: gaze wanders up-left/up-right, chin in paw
+  const wander=[[-2,-1],[-1,-1],[1,-1],[2,-1],[0,-1]][Math.min(4,t*16|0)];
+  return{look:wander,lean:r(S(t,2.2)*2),sq:r(S(t,3.1)*.7),
+   eye:(i==11||i==12)?'closed':'open',mouth:i%9<5?2:1,
+   hr:false,hl:[0,r(S(t,2.2))],droop:at(t,.2,.3)?1:0}}
+ if(t<.48){ // head scratch: right paw up, tilt into it, eyes squint
+  const scratch=i%4<2?0:1;
+  return{look:[2,-1],lean:2,sq:-1,eye:'sq',mouth:2,droop:1,
+   hl:[0,1],hr:[-3,-9+scratch],tail:[2,3]}}
+ if(t<.68){ // frustration squeeze: tremble builds, then holds still
+  const build=(t-.48)/.2;
+  return{x:build<.7?r(S(t,26)*build):0,sq:-2-r(build*2),
+   eye:build<.7?'sq':'closed',hl:[2,-6],hr:[-2,-6],
+   mouth:build<.7?5:2,droop:2,lean:r(S(t,9)*build)}}
+ if(t<.76) // the still beat before the idea — almost frozen, tiny drift
+  return{sq:-4,eye:'closed',lean:0,mouth:1,hl:[1,-2],hr:[-1,-2],
+   tail:[0,6]};
+ // IDEA: anticipation dip is already behind us; pop, hang, settle proud
+ const pop=(t-.76)/.24;
+ return{y:pop<.45?r(S(pop/.9)*8):0,sq:pop<.18?3:pop<.6?1:0,
+  eye:pop<.5?'wide':'happy',mouth:4,perk:1,lean:pop<.5?-1:0,
+  hl:[1,-7],hr:pop<.55?[-1,-7]:[0,r(S(t,3))],
+  fl:[0,pop<.5?2:0],fr:[0,pop<.5?2:0],tail:[-2,-3]}},
+ (t,o,i)=>{
+  if(t<.3){grip(o,1,o.cx+4+((i>>2)%2),o.top+16); // chin paw micro-adjusts
+   glyph('?',5,16+r(S(t,5)*2),12);
+   if(t>.1)glyph('?',48,10+r(S(t+.1,4.3)*2),10);
+   if(t>.2)glyph('?',11,6+r(S(t+.2,3.7)),6)}
+  else if(t<.48){glyph('?',44,8+r(S(t,6)),10)}
+  else if(t<.68){for(const s of[-1,1])for(let k=0;k<3;k++){
+    const u=(t*7+k/3)%1,x=o.cx+s*(9+r(u*7)),y=o.top-3-r(u*12);
+    R(x,y,u<.5?2:3,u<.5?2:3,u<.6?7:11)}
+   for(let k=0;k<8;k++){const a=k*.785+t*18;
+    R(27+Math.cos(a)*5,10+Math.sin(a)*5,2,2,10)}R(26,9,3,3,11)}
+  else if(t>=.76){const y=o.top-15;
+   R(24,y+1,7,7,10);R(25,y,5,9,10);R(25,y+2,2,2,7);R(25,y+9,5,3,11);
+   if(i%4<2)for(const[a,b]of[[-6,4],[10,4],[-4,-2],[8,-2]])
+    R(24+a,y+b,3,1,10)}}],
+
+['Coding',64,16,(t,i)=>{
+ // Typing in bursts with rhythm breaks; gaze flicks screen<->keys.
+ const burst=at(t,.3,.42)||at(t,.68,.8);       // thinking pauses
+ const fast=at(t,.42,.68);
+ const typeRate=fast?2:1, beat=(i*typeRate)%4<2;
+ if(t<.3||at(t,.42,.68))return{x:-8,y:7,lean:3,
+  sq:beat?0:-2,look:[2,(i>>2)%3==0?1:0],
+  eye:(i==17||i==18)?'closed':'open',mouth:beat?3:2,
+  hl:false,hr:false,droop:fast?0:(i%8<4?0:1),
+  tail:[r(S(t,fast?7:4)*2),0]};
+ if(burst)return{x:-8,y:7,lean:t<.5?1:-1,sq:r(S(t,2.6)),
+  look:[2,-1],eye:(i%14<2)?'closed':'open',mouth:2,
+  hl:false,hr:false,perk:at(t,.38,.42)?1:0}; // idea forming in pause 1
+ if(t<.88)return{x:-8,y:7,sq:2,lean:-3,eye:'smug',look:[2,0],
+  mouth:4,perk:1,hl:false,hr:false};          // lean back, satisfied
+ return{x:-8,y:7+(i%6<3?3:0),sq:i%6<3?2:-1,lean:r(S(t,8)*3),
+  eye:'happy',mouth:4,hl:[0,-7+i%2*2],hr:[0,-5-i%2*2],
+  fl:[0,i%6<3?2:0],fr:[0,i%6<3?2:0]}},       // little victory bounce
+ (t,o,i)=>{R(40,12,23,21,11);R(41,13,21,19,5);R(49,33,5,4,11);
+  const burst=at(t,.3,.42)||at(t,.68,.8);
+  if(t<.88){const prog=t<.3?t/.3*.45:t<.42?.45:t<.68?.45+(t-.42)/.26*.45:.9;
+   const n=Math.min(8,1+(prog*8|0));
+   for(let k=0;k<n;k++)R(43+(k%3)*2,15+k*2,4+k*5%11,1,[8,4,12,10][k%4]);
+   if(i%4<2&&!burst)R(58,15+n*2-2,2,1,7)}
+  else{R(42,14,19,17,i%6<3?8:3);
+   for(const[a,b]of[[46,22],[48,24],[50,22],[52,20],[54,18]])
+    R(a,b,3,3,7)}
+  R(3,37,36,3,11);
+  for(let x=5;x<37;x+=3)R(x,38,2,1,(x+i)%7?1:12);
+  R(5,40,32,2,3);R(2,42,61,2,1);
+  if(t<.88){const a=(i*(at(t,.42,.68)?2:1))%4<2;
+   if(burst){grip(o,-1,o.cx-9,36);grip(o,1,o.cx+10,30+(i%2))} // paw hovers
+   else{grip(o,-1,o.cx-9,a?31:36);grip(o,1,o.cx+10,a?36:31);
+    for(let k=0;k<3;k++){const u=(t*7+k/3)%1,
+     x=[1,34,2][k]+r(u*4),y=36-r(S(u/2)*(9+k*3));
+     R(x,y,3,3,7);px(x+1,y+1,11)}
+    R(o.cx-13,o.top+2+(i%8),2,3,12);R(o.fx+1,o.fy+8,3,2,9)}}}],
+
+['Reading files',36,10,(t,i)=>{
+ // Saccades: fixate, jump, fixate; one regression glance back;
+ // blink on the carriage return; lean follows eyes late.
+ const line=t<.34?0:t<.67?1:2, lt=(t-line/3)*3;
+ const fix=[-2,-1,0,1,2,2][Math.min(5,lt*6|0)];
+ const regress=at(t,.52,.6);
+ const lookX=regress?-2:fix;
+ const blink=at(t,.32,.36)||at(t,.65,.69)||i==24;
+ return{y:7,look:[lookX,1],eye:blink?'closed':regress?'sq':'open',
+  lean:at(t,.9,1)?1:(lookX>1?1:lookX<-1?-1:0),
+  sq:r(S(t,2.4)*.6)-(regress?1:0),mouth:regress?2:0,
+  droop:regress?1:0,perk:at(t,.86,.95)?1:0,hl:false,hr:false,
+  tail:[r(S(t,1.8)*2),2]}},
+ (t,o,i)=>{const flip=at(t,.86,.95),x=o.cx-7+(flip?2:0),
+   f=flip?2:at(t,.8,.86)?1:0; // anticipation lift before page turn
+  R(15,43,25,2,10);R(17,41,22,2,12);R(16,39,23,2,3);
+  paper(x,34-f,i>>3);grip(o,-1,x-1,38-f);grip(o,1,x+13,38-f);
+  if(at(t,.52,.6))R(x+3,36,5,1,10)}], // regression: re-read underline
+
+['Searching',36,12,(t,i)=>{
+ // Scan with overshoot: eyes dart past, correct back, squint, lean in.
+ const phase=t<.3?0:t<.55?1:t<.8?2:3;
+ const lookX=[-3,3,2,-1][phase], lean=[-2,2,1,0][phase];
+ const blink=(i==10||i==21||i==22);
+ return{x:r(S(t,1.4)*3),lean,look:[lookX,phase==2?1:0],
+  eye:blink?'closed':phase==2?'sq':'wide',
+  sq:phase==2?-2:r(S(t,2.8)*.7),mouth:phase==2?2:1,
+  perk:phase!=2?1:0,droop:phase==2?1:0,hr:false,
+  hl:[0,r(S(t,2.8))],fl:[0,phase==1&&i%6<3?1:0],
+  tail:[r(S(t,2.2)*3),r(S(t-.05,2.2)*2)]}},
+ (t,o,i)=>{const phase=t<.3?0:t<.55?1:t<.8?2:3;
+  // magnifier lags the gaze, overshoots right, settles for the squint
+  const x=o.cx+16+[ -4,4,2,0][phase]+r(S(t,3)),
+        y=o.top+5+(phase==2?2:0);
+  R(x,y-3,6,1,10);R(x,y+3,6,1,10);R(x-1,y-2,1,5,10);R(x+6,y-2,1,5,10);
+  R(x+1,y-1,1,2,7);
+  for(let j=0;j<6;j++)R(x+1-j/2,y+4+j,2,1,10);
+  grip(o,1,x-2,y+9);
+  if(phase==2&&i%8<4)glyph('?',x+8,y-6,12)}],

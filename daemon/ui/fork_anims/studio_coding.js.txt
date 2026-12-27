@@ -1,0 +1,68 @@
+// Fork studio — CODING v2, human-feel pass (replaces studio_work Coding).
+// Story: burst -> think -> faster burst (brief tongue) -> red error ->
+// squint + backspace fix -> compile (tail taps) -> green check, proud
+// lean-back + knuckle-crack stretch. Paws grip lit keys, body bobs
+// with the typing rhythm, code types char-by-char with cursor.
+['Coding',88,16,(t,i)=>{
+ const think=at(t,.23,.34), err=at(t,.59,.66), fix=at(t,.66,.75),
+       comp=at(t,.75,.89), done=t>=.89, fast=at(t,.34,.59);
+ const beat=i%4<2, slam=(i==30||i==64||i==65);
+ if(done)return{x:-6,y:7,sq:i<82?2:0,lean:-3,eye:'happy',look:[2,-1],
+  mouth:4,perk:1,hl:[-1,-8+(i%2)],hr:[1,-9-(i%2)],tail:[3,-2]}; // stretch
+ if(comp)return{x:-6,y:7,lean:2,sq:r(S(t,3)*.8),eye:i%16<2?'closed':'open',
+  look:[2,0],mouth:2,hl:false,hr:false,
+  tail:[r(S(t,10)*3),6]};                    // tail taps impatiently
+ if(err)return{x:-7,y:7,lean:-2,sq:-2,eye:'sq',look:[2,1],mouth:5,
+  droop:1,hl:false,hr:false,tail:[-2,4]};    // recoil + squint at error
+ if(think)return{x:-6,y:7,lean:-1,sq:r(S(t,2.2)),eye:i%12<2?'closed':'open',
+  look:[1,-2],mouth:2,perk:at(t,.3,.34)?1:0,hl:false,hr:false,
+  tail:[r(S(t,2)*2),2]};                     // gaze up, idea forming
+ return{x:-6+(beat?0:1),y:7,lean:3+(beat?0:1), // body rocks with rhythm
+  sq:slam?-3:beat?0:-2,look:[2,(i>>3)%2],eye:(i==15||i==44)?'closed':'open',
+  mouth:fix?5:2,hl:false,hr:false,droop:fast?0:(i%8<4?0:1),
+  perk:fix?1:0,tail:[r(S(t,fast?8:5)*2),0]}},
+ (t,o,i)=>{
+  const think=at(t,.23,.34), err=at(t,.59,.66), fix=at(t,.66,.75),
+        comp=at(t,.75,.89), done=t>=.89, fast=at(t,.34,.59);
+  const beat=i%4<2, slam=(i==30||i==64||i==65);
+  // monitor pulled in close, screen glow on visor edge
+  R(38,10,25,24,11);R(39,11,23,22,5);R(47,34,6,4,11);R(44,38,12,1,11);
+  if(!done)R(o.fx+10,o.fy+1,1,7,12);
+  // code lines: [indent, length, colour], typed char-by-char
+  const lines=[[0,6,8],[2,9,4],[2,12,12],[0,8,10],[2,11,8],[4,7,4],[0,5,12]];
+  const total=lines.reduce((a,l)=>a+l[1],0);
+  let chars= t<.23? t/.23*22 : think?22 : fast? 22+(t-.34)/.25*30
+    : err||fix?52 : comp||done?total:52;
+  if(fix)chars=52-Math.sin((t-.66)/.09*Math.PI)*7; // backspace then retype
+  let used=0,cx=47,cy=13;
+  for(let k=0;k<lines.length;k++){
+   const[ind,len,col]=lines[k],shown=Math.max(0,Math.min(len,chars-used));
+   const isErr=(err||fix)&&k==5;
+   if(shown>0)R(41+ind,13+k*3,shown,1,isErr?9:col);
+   if(err&&k==5)R(40,12+k*3,22,3,9),R(41,13+k*3,19,1,5),R(41+ind,13+k*3,shown,1,9);
+   if(chars>=used&&chars<used+len){cx=41+ind+shown;cy=13+k*3}
+   used+=len}
+  if(!comp&&!done&&i%8<5)R(cx+1,cy,2,1,7);        // blinking cursor
+  if(comp){const p=(t-.75)/.14;R(41,29,19,2,11);R(41,29,r(p*19),2,12);
+   R(41,24,19,4,5);glyph('>',41,24,8);R(45,26,r(p*14),1,8)}
+  if(done){R(40,12,21,21,8);
+   for(const[a,b]of[[45,24],[47,26],[49,24],[51,21],[53,18]])R(a,b,3,3,7)}
+  // desk + keyboard with key grid
+  R(2,42,61,2,1);R(3,38,35,4,11);R(4,39,33,2,3);
+  for(let x=5;x<36;x+=3){R(x,39,2,1,11);R(x,40,2,1,1)}
+  // paws ON keys: alternate press/hover, travel across keyboard,
+  // pressed key lights cyan; occasional both-hand slam
+  const travel=r(S(t,fast?3:2)*3);
+  const lx=13+travel, rx=26-travel;
+  const lDown=slam||beat, rDown=slam||!beat;
+  if(!think&&!done&&!comp){
+   if(lDown)R(lx-2,38,5,3,12); if(rDown)R(rx-2,38,5,3,12);
+   grip(o,-1,lx,lDown?38:35); grip(o,1,rx,rDown?38:35)}
+  else if(think){grip(o,-1,13,36);grip(o,1,o.cx+9,31+(i%2)); // paw hovers/chin
+   if(i%12<8)glyph('?',30,8+r(S(t,4)*2),12)}
+  else if(comp){grip(o,-1,12,37);grip(o,1,28,i%6<3?37:35); // drum desk
+   if(i%6<3)R(27,39,4,2,10)}
+  else{grip(o,-1,4,23);grip(o,1,36,22)}            // stretch arms up
+  if(err&&i%6<4)glyph('!',33,10,9);
+  if(at(t,.43,.49))R(o.fx+1,o.fy+8,3,2,9);         // brief tongue only
+ }],

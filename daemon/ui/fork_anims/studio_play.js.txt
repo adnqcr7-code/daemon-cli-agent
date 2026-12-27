@@ -1,0 +1,225 @@
+// Fork studio — PLAY group, human-feel pass.
+// Splitting, Merging, Dancing, Sneezing, Tail chase, Rubber duck,
+// Bug snack, Ship it, Visor boot, Walking, Running, Debugging.
+// Same AN format: [name, frames, fps, pose(t,i), props(t,o,i)].
+// Helpers available: S(t,k) sine, r round, A abs, at(t,a,b),
+// R/px/glyph/mini/grip. Pose: x y sq lean look eye ec mouth droop
+// perk hl hr fl fr tail hide.
+const AN_PLAY = [
+['Walking',24,10,(t,i)=>{
+  // Two-step gait: weight drops on each contact, rises mid-swing.
+  // Arms swing opposite the same-side leg; head bob lags the body.
+  const ph=t*2, step=S(ph), liftL=Math.max(0,S(ph+.25)), liftR=Math.max(0,-S(ph+.25));
+  const contact=A(S(ph+.5)); // 1 at foot-strike
+  return{y:r(A(S(ph))*1.4),sq:r(contact*1.6)-1,lean:1+(i%12==6?-1:0),
+    fl:[r(step*4),r(liftL*3)],fr:[r(-step*4),r(liftR*3)],
+    hl:[r(step*3),r(liftR*1)],hr:[r(-step*3),r(liftL*1)],
+    look:[2,at(t,.7,.82)?1:0],eye:i==17?'closed':'open',droop:0};
+},(t,o,i)=>{for(let x=0;x<W;x+=8)R((x-i*2+128)%64,45,3,1,11);
+  if(i%12==0||i%12==6)R(o.cx-9,44,3,1,11)}], // dust puff on contact
+
+['Running',16,12,(t,i)=>{
+  // Flight phase + hard lean; arms pump, feet kick back, tail streams.
+  const ph=t*2, step=S(ph), air=A(S(ph));
+  return{y:r(air*4),sq:r(air*2.4)-2,lean:5,eye:'sq',look:[3,0],
+    fl:[r(step*6),r(Math.max(0,S(ph+.25))*5)],
+    fr:[r(-step*6),r(Math.max(0,-S(ph+.25))*5)],
+    hl:[-3,r(step*4)],hr:[-3,r(-step*4)],tail:[-6,7],perk:1};
+},(t,o,i)=>{for(let j=0;j<4;j++)R((54-i*9+j*19+640)%22,18+j*6,7,1,11);
+  if(i%8==2||i%8==6){R(o.cx-12,43,4,1,11);R(o.cx-14,42,2,1,11)}}],
+
+['Debugging',40,12,t=>{
+  // Notice -> squint -> poke -> recoil -> stalk -> pounce -> inspect.
+  if(t<.18)return{lean:1,look:[r(t*14),1],eye:'open',hr:[1,0]};              // spots it
+  if(t<.38)return{lean:3,sq:-1,look:[3,1],eye:'smug',droop:1,hr:[2,2]};      // suspicious squint
+  if(t<.46)return{lean:4,sq:-2,look:[3,1],eye:'sq',hr:[7,6]};                // the poke
+  if(t<.56)return{x:-3,y:3,sq:2,lean:-3,eye:'wide',hl:[-2,-5],hr:[2,-5]};    // recoil!
+  if(t<.72)return{x:-1,sq:-3,lean:2,look:[3,1],eye:'smug',droop:1,
+    hl:[0,3],hr:[0,3]};                                                       // stalk, low
+  if(t<.8)return{x:3,y:5,sq:3,lean:4,eye:'sq',hl:[2,-4],hr:[4,4]};           // pounce
+  if(t<.88)return{x:3,sq:-3,eye:'wide',look:[2,1],hr:[3,5]};                 // caught? inspect
+  return{x:2,y:2,sq:1,eye:'happy',mouth:3,perk:1,hl:[0,-6],hr:[0,-6]};       // fixed it
+},(t,o,i)=>{
+  const bx=t<.46?46+r(S(t,9)):t<.56?52:t<.8?50-r((t-.56)*22):47;
+  const by=t>=.46&&t<.56?38:t>=.8?43:43;
+  if(t<.88){R(bx,by,3,2,9);px(bx-1,by+2,9);px(bx+3,by+2,9);px(bx+3,by-1,9);
+    if(at(t,.38,.46))glyph('!',bx+5,by-8,10)}
+  else{glyph('*',bx,by-5,10);glyph('+',bx-6,by-7,8);glyph('+',bx+6,by-3,12)}
+  if(at(t,.18,.38)&&i%6<3)glyph('?',50,26,12)}],
+
+['Splitting',40,12,t=>{
+  // Strain builds in waves, tremble grows, pop, clones stagger out.
+  if(t<.14)return{sq:-r(t*20),eye:'sq',droop:1,hl:[1,3],hr:[-1,3]};          // inhale/crouch
+  if(t<.34){const a=(t-.14)/.2;return{sq:-3-r(a*3),eye:'sq',droop:2,
+    x:r(S(t,26)*a*2),lean:r(S(t,18)*a*2),mouth:5}};                           // trembling strain
+  if(t<.4)return{sq:4,y:3,eye:'wide',perk:1,hl:[-2,-8],hr:[2,-8]};           // POP stretch
+  return{hide:1};
+},(t,o,i)=>{
+  if(t<.4){if(t>.3&&i%3==0)glyph('*',10+r(S(t,13)*3),20,10);
+    if(t>.34)glyph('*',44,16,6);return}
+  const u=Math.min(1,(t-.4)*2.2);
+  // Stagger: centre pops first, left dizzy, right excited.
+  const pop=(delay)=>Math.max(0,Math.min(1,(u-delay)*2.4));
+  const settle=at(t,.82,1);
+  // centre: proud, steady hop
+  mini(27,44-r(S(u/2)*14)-r(A(S(t,2))*2),i%13==0,settle?1:2);
+  // left: dizzy — low wobbly hops, frequent blinks, drifts
+  const ul=pop(.18);
+  if(ul>0)mini(27-r(19*ul)+r(S(t,5)*1.5),44-r(S(ul/2)*8)-r(A(S(t,3+.5))*1),
+    i%5<2,0);
+  // right: excited — high fast hops, arrives early
+  const ur=pop(.08);
+  if(ur>0)mini(27+r(19*ur),44-r(S(ur/2)*12)-r(A(S(t,4))*3),i%17==0,2);
+  if(u<.35){glyph('*',12,22,6);glyph('*',42,18,6);glyph('+',27,12,10)}
+  if(settle&&i%8<4)glyph('+',24,24,8)}],
+
+['Merging',40,12,t=>{
+  if(t<.52)return{hide:1};
+  // Absorption pulses timed to each clone landing, then wobble decay.
+  if(t<.6)return{sq:5,y:2,eye:'sq',perk:1,hl:[-2,-6],hr:[2,-6]};
+  if(t<.68)return{sq:-4,eye:'wide',lean:-2};
+  if(t<.76)return{sq:3,y:1,eye:'sq',lean:2};
+  if(t<.84)return{sq:-2,eye:'x',lean:r(S(t,14)*2)};                          // dizzy wobble
+  if(t<.92)return{sq:1,eye:'half',lean:r(S(t,9))};
+  return{y:2,sq:1,eye:'happy',mouth:3,perk:1,hl:[0,-6],hr:[0,-6]};
+},(t,o,i)=>{
+  if(t>=.52){if(t<.8)for(const[x,y]of[[8,18],[46,16],[10,38],[48,36]])
+    glyph('+',x,y,6);return}
+  // Eager return, staggered: right first, centre, dizzy left last.
+  const run=(delay)=>Math.max(0,Math.min(1,(t-delay)/.34));
+  const ur=run(.02),uc=run(.1),ul=run(.18);
+  if(ur<1)mini(27+r(19*(1-ur*ur)),44-r(A(S(t,4))*3),i%15==0,2);
+  if(uc<1)mini(27,44-r(A(S(t,2.5))*2),i%11==0,1);
+  if(ul<1)mini(27-r(19*(1-ul*ul))+r(S(t,6)),44-r(A(S(t,3))*1),i%5<2,0);
+  if(i%7<3)glyph('*',30,20,10)}],
+
+['Dancing',32,12,t=>{
+  // Groove: anticipation dip before each bounce, off-beat arm accents,
+  // a spin in the middle, freeze pose at the end.
+  if(at(t,.56,.72)){const u=(t-.56)/.16;                                     // spin
+    return{x:r(S(u)*5),y:r(A(S(u))*3),lean:r(S(u)*5),eye:u<.5?'wide':'happy',
+      look:[r(S(u)*3),0],hl:[-2,-7],hr:[2,-7],sq:r(A(S(u))*2)}}
+  if(t>=.9)return{y:2,sq:2,lean:-2,eye:'happy',mouth:3,perk:1,
+    hl:[-2,-8],hr:[2,-3],fl:[0,2]};                                           // freeze!
+  const beat=t*4, bounce=A(S(beat)), dip=S(beat+.5)>0.86?-2:0;
+  return{x:r(S(t,2)*4),y:r(bounce*3)+dip,sq:r(-bounce*2)+1+(dip?-1:0),
+    lean:r(S(t,2)*3),eye:'happy',mouth:2,
+    hl:[-1,r(S(t,4)*6)-2],hr:[1,r(-S(t,4)*6)-2],
+    fl:[0,S(beat)>0?3:0],fr:[0,S(beat)<0?3:0],perk:bounce>.9?1:0};
+},(t,o,i)=>{glyph('n',3,10+(i%10),12);glyph('n',55,22-(i%10),10);
+  if(i%16==8)glyph('*',30,8,10)}],
+
+['Sneezing',36,12,t=>{
+  // Tickle -> false start -> recover -> bigger false start -> hold ->
+  // explosion -> recoil -> sniffle wipe -> embarrassed grin.
+  if(t<.16)return{sq:r(t*14),lean:-r(t*10),eye:'half',mouth:2,perk:1,look:[0,-1]};
+  if(t<.24)return{sq:1,lean:-1,eye:'sq',mouth:3,x:r(S(t,30))};               // false start 1
+  if(t<.36)return{sq:0,eye:'open',look:[2,0],hr:[-4,4]};                     // "I'm fine" wipe
+  if(t<.56)return{sq:r((t-.36)*22),lean:-r((t-.36)*16),eye:'sq',mouth:4,
+    perk:1,x:r(S(t,36)*1.5)};                                                 // building, trembling
+  if(t<.62)return{sq:5,lean:-5,eye:'closed',mouth:2,y:1};                    // the hold
+  if(t<.72)return{sq:-5,lean:7,x:3,eye:'sq',mouth:5,droop:3,hl:[2,4],hr:[2,4]}; // ACHOO
+  if(t<.84)return{x:1,sq:-2,lean:2,eye:'x',droop:3};                         // recoil daze
+  if(t<.93)return{eye:'half',hr:[-6,5],look:[1,1]};                          // sniffle wipe
+  return{eye:'happy',mouth:2,perk:1,sq:1,hl:[0,-3],hr:[0,-3]};               // embarrassed
+},(t,o,i)=>{
+  if(at(t,.62,.8))for(let k=0;k<11;k++)
+    px(45+(t-.62)*90+k%3*3,28+(k-5)*(t-.55)*10,k%2?12:7);
+  if(at(t,.16,.24))glyph('?',44,18,12);
+  if(at(t,.84,.93)&&i%4<2)R(40,34,2,2,12)}],
+
+['Tail chase',36,14,t=>{
+  // Notice tail -> crouch wiggle -> accelerating circles -> catch
+  // attempt -> dizzy stagger -> sit, tail wins.
+  if(t<.14)return{look:[3,1],eye:'wide',lean:2,hr:[2,2],tail:[2,4]};
+  if(t<.26)return{sq:-3,lean:3,look:[3,1],eye:'sq',x:r(S(t,24)),
+    hl:[0,3],hr:[0,3],tail:[0,6]};                                            // butt wiggle
+  if(t<.72){const u=(t-.26)/.46,sp=1+u*2.2;                                  // accelerating
+    return{x:r(S(t,2*sp)*7),lean:r(S(t,2*sp)*5),y:r(A(S(t,4*sp))*2.4),
+      look:[r(S(t+.08,2*sp)*3),1],eye:'wide',sq:r(A(S(t,4*sp))*1.6)-1,
+      fl:[0,r(A(S(t,4*sp))*3)],fr:[0,r(A(-S(t,4*sp))*3)],
+      tail:[r(-16+S(t,2*sp)*16),r(S(t,4*sp)*6)+5]}}
+  if(t<.82)return{x:4,y:4,sq:3,lean:5,eye:'sq',hl:[3,-3],hr:[5,3],
+    tail:[-4,2]};                                                             // lunge!
+  if(t<.94)return{x:r(S(t,7)*3),lean:r(S(t,7)*3),eye:'x',sq:-2,droop:2,
+    look:[r(S(t,5)*2),0]};                                                    // dizzy stagger
+  return{sq:-3,eye:'half',droop:3,tail:[1,14],hl:[1,3],hr:[-1,3]};           // sit, defeated
+},(t,o,i)=>{if(at(t,.82,.94))glyph('*',14+(i%5)*7,14+(i%3)*4,10);
+  if(at(t,.26,.72)&&i%6<2)R(o.cx-13,44,3,1,11)}],
+
+['Rubber duck',40,8,(t,i)=>{
+  // Explains with gestures, pauses to listen, duck "answers",
+  // realization, grateful nod.
+  if(t<.42)return{hr:false,look:[3,0],lean:1,mouth:i%4<2?3:1,
+    hl:[0,i%8<4?-4:0],eye:'open',sq:i%8<4?1:0};                              // explaining
+  if(t<.58)return{hr:false,look:[3,1],lean:2,eye:'half',hl:[0,2]};           // listening…
+  if(t<.68)return{hr:false,look:[3,0],lean:0,eye:'wide',perk:1,sq:2};        // wait. WAIT.
+  if(t<.8)return{y:4,sq:3,eye:'wide',mouth:4,perk:1,hl:[0,-7],hr:[0,-7]};    // realization hop
+  return{hr:false,look:[3,1],eye:'happy',mouth:3,lean:r(S(t,3)),
+    hl:[0,-2],sq:1};                                                          // thanks, duck
+},(t,o,i)=>{
+  const x=o.cx+16,y=31+r(S(t,2))+(at(t,.58,.68)?-1:0);
+  R(x,y+5,10,5,10);R(x,y,6,6,10);px(x+2,y+2,1);R(x-2,y+3,3,2,9);
+  grip(o,1,x+2,y+10);
+  if(at(t,.42,.58)&&i%8<5)glyph('n',x+2,y-9,12);                              // duck speaks
+  if(at(t,.68,.85))glyph('!',48,16,10);
+  if(t>=.85&&i%6<3)glyph('+',x+3,y-8,8)}],
+
+['Bug snack',36,10,t=>{
+  // Spot -> stalk low -> wiggle -> pounce -> chew -> swallow -> proud.
+  if(t<.16)return{look:[3,-1],eye:'wide',perk:1,sq:1,hr:[1,-2]};
+  if(t<.4)return{sq:-3,lean:3,look:[3,-1],eye:'smug',x:r((t-.16)*8),
+    hl:[0,3],hr:[0,3],tail:[0,8]};                                            // stalk
+  if(t<.5)return{x:2,sq:-4,lean:3,eye:'sq',look:[3,0],
+    hl:[0,3],hr:[0,3]};                                                       // wiggle (x jitter in props time)
+  if(t<.6)return{x:6,y:6,sq:3,lean:5,eye:'sq',mouth:5,hl:[3,-3],hr:[5,2]};   // pounce
+  if(t<.66)return{x:6,sq:-3,eye:'wide',mouth:5,hr:[4,4]};                    // catch!
+  if(t<.86)return{x:5,mouth:(t*26&1)?3:1,eye:'happy',sq:(t*13&1)?-1:1,
+    lean:r(S(t,6))};                                                          // chew pulses
+  if(t<.93)return{x:5,sq:3,eye:'closed',mouth:2,perk:1};                     // swallow stretch
+  return{x:4,y:2,sq:1,eye:'happy',mouth:3,perk:1,hl:[0,-6],hr:[0,-6]};       // proud
+},(t,o,i)=>{
+  if(t<.58){const bx=48+r(S(t,7)*2),by=18+r(S(t,11)*3);
+    R(bx,by,3,2,8);px(bx-1,by-1,7);px(bx+3,by-1,7);
+    if(at(t,.4,.5)&&i%4<2)glyph('!',bx+5,by-7,9)}
+  if(at(t,.86,.93)&&i%4<2)glyph('*',44,24,10)}],
+
+['Ship it',36,10,t=>{
+  // Inspect -> pat rocket -> countdown crouch -> launch -> salute ->
+  // watch it go -> proud chest -> wave.
+  if(t<.2)return{look:[3,0],lean:2,eye:'smug',hr:[3,1]};                     // inspecting
+  if(t<.3)return{look:[3,0],lean:1,eye:'happy',hr:[6,-2]};                   // pat pat
+  if(t<.44)return{sq:-r((t-.3)*22),eye:'sq',look:[2,-1],droop:1,
+    hl:[0,3],hr:[0,3]};                                                       // countdown crouch
+  if(t<.52)return{sq:4,y:3,eye:'wide',perk:1,hl:[-2,-8],hr:[2,-8]};          // liftoff!
+  if(t<.72)return{look:[2,-2],eye:'happy',mouth:3,perk:1,hr:[3,-9],
+    hl:[0,2],sq:1};                                                           // salute, watching
+  if(t<.86)return{sq:2,eye:'smug',mouth:3,perk:1,hl:[-1,3],hr:[1,3]};        // proud chest
+  return{y:2,sq:1,eye:'happy',mouth:3,hr:[3,-8+(t*40&1)*2],hl:[0,-3]};       // wave goodbye
+},(t,o,i)=>{
+  const x=45,y=t<.44?30:t<.52?30-r((t-.44)*60):30-r(5+(t-.52)**2*220);
+  if(y>-12){R(x,y,4,9,7);R(x+1,y-2,2,2,9);R(x+1,y+2,2,2,12);
+    R(x-1,y+6,1,3,9);R(x+4,y+6,1,3,9);
+    if(t>=.44)R(x+1,y+9,2,3+(t*36&3),10);
+    if(t<.3)grip(o,1,x-1,y+6)}
+  if(at(t,.44,.6))for(let k=0;k<6;k++)R(40+k*3,42-(k%3)*2,2,2,11);
+  if(t>=.72&&i%6<3)glyph('*',50,12,10)}],
+
+['Visor boot',40,10,t=>{
+  // Groggy: slumped dark visor, flicker, stuttering progress,
+  // eyes crack, yawn-stretch, shake, alert, ready bounce.
+  if(t<.3)return{ec:8,eye:'none',sq:-3,droop:4,tail:[0,16],hl:[1,3],hr:[-1,3]};
+  if(t<.44)return{ec:8,eye:(t*40&1)?'closed':'none',sq:-2,droop:3,tail:[0,15]};
+  if(t<.56)return{ec:8,eye:'half',sq:-1,droop:2,look:[0,1],mouth:2};
+  if(t<.7)return{sq:4,eye:'sq',mouth:5,hl:[-2,-9],hr:[2,-9],perk:1};         // yawn stretch
+  if(t<.8)return{x:r(S(t,16)*2),eye:'closed',lean:r(S(t,16)*2)};             // shake awake
+  if(t<.9)return{eye:'wide',perk:1,sq:2,look:[0,-1]};                        // alert!
+  return{y:2,sq:1,eye:'happy',mouth:3,perk:1,hl:[0,-5],hr:[0,-5]};           // ready
+},(t,o,i)=>{
+  if(t<.56){glyph('>',o.fx-8,o.fy+2,8);
+    const prog=t<.3?t*1.4:t<.44?.42+(t-.3)*.4:.48+(t-.44)*3.4;                // stutters, then fills
+    R(o.fx-4,o.fy+4,Math.min(12,r(prog*12)),1,8);
+    if(i%4<2&&t<.44)R(o.fx-4+Math.min(12,r(prog*12)),o.fy+2,2,3,8)}
+  if(at(t,.56,.7)&&i%5<3)glyph('Z',46,18,4);
+  if(t>=.9&&i%6<3)glyph('+',48,14,8)}]
+];

@@ -108,7 +108,8 @@ def test_eval_demo_target_reports_workflow_kind_and_report_fields(home):
     report = run_evaluations((f"demo={DEMO_MODEL_ID}",),
                              task_file=_DEMO_TASKS)
     assert report["suite_kind"] == "workflow"
-    assert report["summary"] == {"passed": 1, "total": 1, "pass_rate": 1.0}
+    assert report["summary"] == {"passed": 1, "strict_passed": 1,
+                                  "total": 1, "pass_rate": 1.0}
     run = report["runs"][0]
     assert run["kind"] == "workflow"
     assert run["passed"] is True

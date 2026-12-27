@@ -1,0 +1,595 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Fork, the Daemon CLI mascot</title>
+<meta name="claude:search" content="Animated pixel-art mascot studio for Fork, a purple horned daemon. Play 22 animations, view them in a gallery or as terminal blocks, and export sprite sheets and frame data.">
+<link href="https://fonts.googleapis.com/css2?family=Silkscreen&family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+body{margin:0;background:#0d0812;color:#e6ccfa;font:14px 'IBM Plex Sans',sans-serif}
+main{max-width:900px;margin:auto;padding:16px}h1{font:28px Silkscreen,monospace;margin:0 0 8px}
+canvas{image-rendering:pixelated;max-width:100%}#stage{display:block;width:100%;max-width:640px;margin:auto;background:#140d1c}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0;align-items:center}
+button{background:#1c1227;color:inherit;border:1px solid #3a2550;padding:7px 10px;font:inherit;cursor:pointer}
+button[aria-pressed=true]{background:#8139ff;border-color:#8139ff;color:#fff}button:focus-visible{outline:2px solid #fff}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px}#grid button{padding:4px}#grid canvas{width:100%;display:block}
+pre{font:10px/10px Menlo,Consolas,monospace;overflow:auto;background:#000;padding:8px}
+</style>
+<main><h1>Fork</h1>
+<canvas id="stage" width="64" height="48" aria-label="Fork animation"></canvas>
+<div class="row"><button id="play">Pause</button><button id="step">Step frame</button><label>Speed <input id="spd" type="range" min="0.25" max="3" step="0.25" value="1"> <span id="sv">1×</span></label><span id="info"></span></div>
+<div class="row" id="list"></div>
+<div class="row"><button id="png">Save sprite sheet</button><button id="json">Save all frame data</button><button id="cli">Save CLI player</button><button id="term">Show terminal view</button><span id="msg" role="status"></span></div>
+<pre id="tty" hidden></pre>
+<h2>All animations</h2><div id="grid"></div></main>
+<script>
+const W=64,H=48,PAL=[null,'#2a0535','#8139ff','#601aa0','#a672ff','#050005','#e6ccfa','#ffffff','#5ee6a0','#ff5577','#ffd166','#6b6480','#6fd8ff'];
+let G;const px=(x,y,c)=>{x=Math.round(x);y=Math.round(y);if(x>=0&&y>=0&&x<W&&y<H)G[y*W+x]=c};
+const R=(x,y,w,h,c)=>{for(let j=0;j<h;j++)for(let i=0;i<w;i++)px(x+i,y+j,c)};
+// outlined layer: cells is [x,y,color]
+function stamp(c){const s=new Set(c.map(([x,y])=>x+','+y));for(const[x,y]of c)for(const[a,b]of[[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,-1],[1,-1],[-1,1]])if(!s.has((x+a)+','+(y+b)))px(x+a,y+b,1);for(const[x,y,k]of c)px(x,y,k)}
+const box=(c,x,y,w,h,k)=>{for(let j=0;j<h;j++)for(let i=0;i<w;i++)c.push([Math.round(x)+i,Math.round(y)+j,k])};
+const font={'?':'111001011000010','!':'010010010000010',Z:'111001010100111','>':'100010001010100','+':'000010111010000','*':'101010101000000',n:'000000110101101'};
+const glyph=(ch,x,y,c)=>[...font[ch]].forEach((b,i)=>+b&&px(x+i%3,y+(i/3|0),c));
+const mini=(x,y,blink,hop)=>{const c=[];box(c,x-4,y-7,9,6,2);box(c,x-4,y-10,2,3,2);box(c,x+3,y-10,2,3,2);box(c,x+5,y-5-hop,1,3,2);box(c,x+5,y-7-hop,2,2,4);box(c,x-3,y-1,2,1,3);box(c,x+2,y-1,2,1,3);stamp(c);R(x-3,y-5,7,3,5);R(x-2,y-5+blink,1,2-blink,6);R(x+2,y-5+blink,1,2-blink,6)};
+const HORN=[[-9,-7],[-9,-7],[-10,-7],[-11,-8],[-11,-8],[-11,-7],[-11,-7],[-11,-5],[-10,-5],[-9,-6]];
+// arm plus paw, drawn over a prop so he visibly grips it
+function grip(o,s,x,y){const c=[],a=o.cx+s*12,b=o.top+11;for(let t=0;t<=1;t+=.05)box(c,a+(x-a)*t,b+(y-b)*t,2,2,2);box(c,x-1,y-1,4,3,4);box(c,x-1,y+1,4,1,3);stamp(c)}
+function fork(p,tail){
+ const cx=27+(p.x||0),h=17+(p.sq||0),bot=42-(p.y||0),top=bot-h,lean=p.lean||0,wd=-Math.round((p.sq||0)/2);
+ const sh=y=>Math.round(lean*(bot-y)/h);
+ // tail
+ let c=[];const b=[cx+10,bot-3],n=[tail.x,tail.y+4],m=[Math.max(b[0],n[0])+3,b[1]+2];
+ for(let t=0;t<=1;t+=.03){const u=1-t;box(c,u*u*b[0]+2*u*t*m[0]+t*t*n[0],u*u*b[1]+2*u*t*m[1]+t*t*n[1],2,2,2)}
+ [0,1,2,2].forEach((w,j)=>box(c,n[0]-w,n[1]-4+j,w*2+2,1,j<1?4:2));stamp(c);
+ // feet
+ for(const[s,f]of[[-1,p.fl||[0,0]],[1,p.fr||[0,0]]]){c=[];box(c,cx+(s<0?-7:4)+f[0],Math.min(bot,42)-f[1],4,2,3);stamp(c)}
+ // body and horns are one silhouette
+ c=[];for(let j=0;j<h;j++){const r=j*16/(h-1),half=(r<.5?7:r<2.5?9:r<3.5?11:r<13.5?12:r<15.5?11:9)+wd;for(let x=-half;x<=half;x++)c.push([cx+x+sh(top+j),top+j,r>14&&x>6?3:2])}
+ HORN.forEach(([a,z],i)=>{const r=i-9,d=p.droop||0;for(const s of[-1,1])for(let x=a;x<=z;x++){const tipness=Math.max(0,-r-2)/7,xx=cx+s*-x+s*Math.round(d*tipness),yy=top+r+Math.round(d*tipness*1.3)-(p.perk&&r<-6?1:0);
+  c.push([xx+sh(top),yy,((r==-6||r==-5)&&x>=-9&&x<=-8)||(r>=-2&&x>=-10&&x<=-8)?3:r==-9?4:2])}});stamp(c);
+ // visor
+ const fx=cx+sh(top+9),fy=top+5+Math.round((p.sq||0)/2);R(fx-9,fy,19,9,5);R(fx-10,fy+1,21,7,5);
+ // eyes
+ const[lx,ly]=p.look||[0,0],e=p.eye||'open',k=p.ec||6;
+ for(const s of[-1,1]){const x=fx+s*5-(s>0?0:1)+lx,y=fy+2+ly;
+  if(e=='open')R(x,y,2,4,k);else if(e=='half')R(x,y+2,2,2,k);else if(e=='closed')R(x-1,y+3,4,1,k);
+  else if(e=='happy'){R(x,y+1,2,1,k);px(x-1,y+2,k);px(x+2,y+2,k)}else if(e=='wide')R(x-(s<0),y-1,3,5,k);
+  else if(e=='x')for(let i=0;i<3;i++){px(x-1+i*1.5,y+i,9);px(x+2-i*1.5,y+i,9)}
+  else if(e=='sq'){for(let i=0;i<3;i++)px(x+(s<0?i:2-i)-1,y+i,k),px(x+(s<0?i:2-i)-1,y+4-i,k)}
+  else if(e=='smug')R(x,y+(s<0?2:0),2,s<0?2:3,k)}
+ if(p.mouth)R(fx-1,fy+7,p.mouth,1,6);
+ // side nubs double as hands
+ for(const[s,a]of[[-1,p.hl],[1,p.hr]]){if(a===false)continue;c=[];const[dx,dy]=a||[0,0],x=cx+s*(13+wd)+dx+sh(top+11)-1,y=top+9+dy;box(c,x,y,3,3,2);box(c,x+(s>0),y+2,2,2,3);stamp(c)}
+ return{cx,top,bot,fx,fy}}
+const S=(t,k=1)=>Math.sin(t*k*2*Math.PI),r=Math.round,A=Math.abs,at=(t,a,b)=>t>=a&&t<b;
+const desk=(t,c)=>{R(11,37,33,3,11);for(let x=13;x<42;x+=3)R(x,38,2,1,(x+(t*16|0))%9?1:c);R(14,40,27,5,3);R(14,40,27,1,1);R(23,42,9,1,c)};
+const paper=(x,y,t)=>{R(x,y,13,9,7);for(let i=0;i<3;i++)R(x+2,y+2+i*2,5+(i*3+t)%5,1,11)};
+// name, frames, fps, pose(t,i), props behind/over
+const AN=[
+['Idle',48,10,(t,i)=>{
+ // Irregular breathing: two detuned sines + one deeper breath/sigh.
+ const br=S(t,1.7)*.55+S(t,2.9)*.3, sigh=at(t,.58,.72)?S((t-.58)/.14)*1.1:0;
+ // Gaze story: centre -> glance right (blink first) -> drift back ->
+ // glance left-down -> settle. Eyes move, lean follows 3 frames later.
+ const gaze=t<.3?[0,0]:t<.34?[0,0]:t<.52?[2,0]:t<.6?[1,0]:t<.8?[-2,1]:[-1,0];
+ const lean=t<.36?0:t<.56?1:t<.66?0:t<.86?-1:0;
+ const blink=(i==14||i==15||i==28||i==38||i==39); // double-blink at 38-39
+ return{sq:r(br+sigh-(at(t,.72,.8)?1:0)),x:at(t,.66,.9)?-1:0,
+  eye:blink?'closed':at(t,.58,.72)?'half':'open',look:gaze,lean,
+  droop:at(t,.58,.72)?1:0,perk:at(t,.34,.44)?1:0,
+  mouth:at(t,.72,.8)?2:0,
+  hl:[0,r(S(t,1.7))],hr:[0,r(S(t-.04,1.7))], // hands lag breath, asymmetric
+  fl:[0,at(t,.82,.9)&&i%4<2?1:0],fr:[0,0],   // idle foot tap, one foot only
+  tail:[r(S(t,1.3)*2),r(S(t-.06,1.3)*2)]}}], // tail trails the breath,
+['Thinking',60,12,(t,i)=>{
+ if(t<.3){ // pondering: gaze wanders up-left/up-right, chin in paw
+  const wander=[[-2,-1],[-1,-1],[1,-1],[2,-1],[0,-1]][Math.min(4,t*16|0)];
+  return{look:wander,lean:r(S(t,2.2)*2),sq:r(S(t,3.1)*.7),
+   eye:(i==11||i==12)?'closed':'open',mouth:i%9<5?2:1,
+   hr:false,hl:[0,r(S(t,2.2))],droop:at(t,.2,.3)?1:0}}
+ if(t<.48){ // head scratch: right paw up, tilt into it, eyes squint
+  const scratch=i%4<2?0:1;
+  return{look:[2,-1],lean:2,sq:-1,eye:'sq',mouth:2,droop:1,
+   hl:[0,1],hr:[-3,-9+scratch],tail:[2,3]}}
+ if(t<.68){ // frustration squeeze: tremble builds, then holds still
+  const build=(t-.48)/.2;
+  return{x:build<.7?r(S(t,26)*build):0,sq:-2-r(build*2),
+   eye:build<.7?'sq':'closed',hl:[2,-6],hr:[-2,-6],
+   mouth:build<.7?5:2,droop:2,lean:r(S(t,9)*build)}}
+ if(t<.76) // the still beat before the idea — almost frozen, tiny drift
+  return{sq:-4,eye:'closed',lean:0,mouth:1,hl:[1,-2],hr:[-1,-2],
+   tail:[0,6]};
+ // IDEA: anticipation dip is already behind us; pop, hang, settle proud
+ const pop=(t-.76)/.24;
+ return{y:pop<.45?r(S(pop/.9)*8):0,sq:pop<.18?3:pop<.6?1:0,
+  eye:pop<.5?'wide':'happy',mouth:4,perk:1,lean:pop<.5?-1:0,
+  hl:[1,-7],hr:pop<.55?[-1,-7]:[0,r(S(t,3))],
+  fl:[0,pop<.5?2:0],fr:[0,pop<.5?2:0],tail:[-2,-3]}},
+ (t,o,i)=>{
+  if(t<.3){grip(o,1,o.cx+4+((i>>2)%2),o.top+16); // chin paw micro-adjusts
+   glyph('?',5,16+r(S(t,5)*2),12);
+   if(t>.1)glyph('?',48,10+r(S(t+.1,4.3)*2),10);
+   if(t>.2)glyph('?',11,6+r(S(t+.2,3.7)),6)}
+  else if(t<.48){glyph('?',44,8+r(S(t,6)),10)}
+  else if(t<.68){for(const s of[-1,1])for(let k=0;k<3;k++){
+    const u=(t*7+k/3)%1,x=o.cx+s*(9+r(u*7)),y=o.top-3-r(u*12);
+    R(x,y,u<.5?2:3,u<.5?2:3,u<.6?7:11)}
+   for(let k=0;k<8;k++){const a=k*.785+t*18;
+    R(27+Math.cos(a)*5,10+Math.sin(a)*5,2,2,10)}R(26,9,3,3,11)}
+  else if(t>=.76){const y=o.top-15;
+   R(24,y+1,7,7,10);R(25,y,5,9,10);R(25,y+2,2,2,7);R(25,y+9,5,3,11);
+   if(i%4<2)for(const[a,b]of[[-6,4],[10,4],[-4,-2],[8,-2]])
+    R(24+a,y+b,3,1,10)}}],
+['Coding',88,16,(t,i)=>{
+ const think=at(t,.23,.34), err=at(t,.59,.66), fix=at(t,.66,.75),
+       comp=at(t,.75,.89), done=t>=.89, fast=at(t,.34,.59);
+ const beat=i%4<2, slam=(i==30||i==64||i==65);
+ if(done)return{x:-6,y:7,sq:i<82?2:0,lean:-3,eye:'happy',look:[2,-1],
+  mouth:4,perk:1,hl:[-1,-8+(i%2)],hr:[1,-9-(i%2)],tail:[3,-2]}; // stretch
+ if(comp)return{x:-6,y:7,lean:2,sq:r(S(t,3)*.8),eye:i%16<2?'closed':'open',
+  look:[2,0],mouth:2,hl:false,hr:false,
+  tail:[r(S(t,10)*3),6]};                    // tail taps impatiently
+ if(err)return{x:-7,y:7,lean:-2,sq:-2,eye:'sq',look:[2,1],mouth:5,
+  droop:1,hl:false,hr:false,tail:[-2,4]};    // recoil + squint at error
+ if(think)return{x:-6,y:7,lean:-1,sq:r(S(t,2.2)),eye:i%12<2?'closed':'open',
+  look:[1,-2],mouth:2,perk:at(t,.3,.34)?1:0,hl:false,hr:false,
+  tail:[r(S(t,2)*2),2]};                     // gaze up, idea forming
+ return{x:-6+(beat?0:1),y:7,lean:3+(beat?0:1), // body rocks with rhythm
+  sq:slam?-3:beat?0:-2,look:[2,(i>>3)%2],eye:(i==15||i==44)?'closed':'open',
+  mouth:fix?5:2,hl:false,hr:false,droop:fast?0:(i%8<4?0:1),
+  perk:fix?1:0,tail:[r(S(t,fast?8:5)*2),0]}},
+ (t,o,i)=>{
+  const think=at(t,.23,.34), err=at(t,.59,.66), fix=at(t,.66,.75),
+        comp=at(t,.75,.89), done=t>=.89, fast=at(t,.34,.59);
+  const beat=i%4<2, slam=(i==30||i==64||i==65);
+  // monitor pulled in close, screen glow on visor edge
+  R(38,10,25,24,11);R(39,11,23,22,5);R(47,34,6,4,11);R(44,38,12,1,11);
+  if(!done)R(o.fx+10,o.fy+1,1,7,12);
+  // code lines: [indent, length, colour], typed char-by-char
+  const lines=[[0,6,8],[2,9,4],[2,12,12],[0,8,10],[2,11,8],[4,7,4],[0,5,12]];
+  const total=lines.reduce((a,l)=>a+l[1],0);
+  let chars= t<.23? t/.23*22 : think?22 : fast? 22+(t-.34)/.25*30
+    : err||fix?52 : comp||done?total:52;
+  if(fix)chars=52-Math.sin((t-.66)/.09*Math.PI)*7; // backspace then retype
+  let used=0,cx=47,cy=13;
+  for(let k=0;k<lines.length;k++){
+   const[ind,len,col]=lines[k],shown=Math.max(0,Math.min(len,chars-used));
+   const isErr=(err||fix)&&k==5;
+   if(shown>0)R(41+ind,13+k*3,shown,1,isErr?9:col);
+   if(err&&k==5)R(40,12+k*3,22,3,9),R(41,13+k*3,19,1,5),R(41+ind,13+k*3,shown,1,9);
+   if(chars>=used&&chars<used+len){cx=41+ind+shown;cy=13+k*3}
+   used+=len}
+  if(!comp&&!done&&i%8<5)R(cx+1,cy,2,1,7);        // blinking cursor
+  if(comp){const p=(t-.75)/.14;R(41,29,19,2,11);R(41,29,r(p*19),2,12);
+   R(41,24,19,4,5);glyph('>',41,24,8);R(45,26,r(p*14),1,8)}
+  if(done){R(40,12,21,21,8);
+   for(const[a,b]of[[45,24],[47,26],[49,24],[51,21],[53,18]])R(a,b,3,3,7)}
+  // desk + keyboard with key grid
+  R(2,42,61,2,1);R(3,38,35,4,11);R(4,39,33,2,3);
+  for(let x=5;x<36;x+=3){R(x,39,2,1,11);R(x,40,2,1,1)}
+  // paws ON keys: alternate press/hover, travel across keyboard,
+  // pressed key lights cyan; occasional both-hand slam
+  const travel=r(S(t,fast?3:2)*3);
+  const lx=13+travel, rx=26-travel;
+  const lDown=slam||beat, rDown=slam||!beat;
+  if(!think&&!done&&!comp){
+   if(lDown)R(lx-2,38,5,3,12); if(rDown)R(rx-2,38,5,3,12);
+   grip(o,-1,lx,lDown?38:35); grip(o,1,rx,rDown?38:35)}
+  else if(think){grip(o,-1,13,36);grip(o,1,o.cx+9,31+(i%2)); // paw hovers/chin
+   if(i%12<8)glyph('?',30,8+r(S(t,4)*2),12)}
+  else if(comp){grip(o,-1,12,37);grip(o,1,28,i%6<3?37:35); // drum desk
+   if(i%6<3)R(27,39,4,2,10)}
+  else{grip(o,-1,4,23);grip(o,1,36,22)}            // stretch arms up
+  if(err&&i%6<4)glyph('!',33,10,9);
+  if(at(t,.43,.49))R(o.fx+1,o.fy+8,3,2,9);         // brief tongue only
+ }],
+['Reading files',36,10,(t,i)=>{
+ // Saccades: fixate, jump, fixate; one regression glance back;
+ // blink on the carriage return; lean follows eyes late.
+ const line=t<.34?0:t<.67?1:2, lt=(t-line/3)*3;
+ const fix=[-2,-1,0,1,2,2][Math.min(5,lt*6|0)];
+ const regress=at(t,.52,.6);
+ const lookX=regress?-2:fix;
+ const blink=at(t,.32,.36)||at(t,.65,.69)||i==24;
+ return{y:7,look:[lookX,1],eye:blink?'closed':regress?'sq':'open',
+  lean:at(t,.9,1)?1:(lookX>1?1:lookX<-1?-1:0),
+  sq:r(S(t,2.4)*.6)-(regress?1:0),mouth:regress?2:0,
+  droop:regress?1:0,perk:at(t,.86,.95)?1:0,hl:false,hr:false,
+  tail:[r(S(t,1.8)*2),2]}},
+ (t,o,i)=>{const flip=at(t,.86,.95),x=o.cx-7+(flip?2:0),
+   f=flip?2:at(t,.8,.86)?1:0; // anticipation lift before page turn
+  R(15,43,25,2,10);R(17,41,22,2,12);R(16,39,23,2,3);
+  paper(x,34-f,i>>3);grip(o,-1,x-1,38-f);grip(o,1,x+13,38-f);
+  if(at(t,.52,.6))R(x+3,36,5,1,10)}], // regression: re-read underline,
+['Searching',36,12,(t,i)=>{
+ // Scan with overshoot: eyes dart past, correct back, squint, lean in.
+ const phase=t<.3?0:t<.55?1:t<.8?2:3;
+ const lookX=[-3,3,2,-1][phase], lean=[-2,2,1,0][phase];
+ const blink=(i==10||i==21||i==22);
+ return{x:r(S(t,1.4)*3),lean,look:[lookX,phase==2?1:0],
+  eye:blink?'closed':phase==2?'sq':'wide',
+  sq:phase==2?-2:r(S(t,2.8)*.7),mouth:phase==2?2:1,
+  perk:phase!=2?1:0,droop:phase==2?1:0,hr:false,
+  hl:[0,r(S(t,2.8))],fl:[0,phase==1&&i%6<3?1:0],
+  tail:[r(S(t,2.2)*3),r(S(t-.05,2.2)*2)]}},
+ (t,o,i)=>{const phase=t<.3?0:t<.55?1:t<.8?2:3;
+  // magnifier lags the gaze, overshoots right, settles for the squint
+  const x=o.cx+16+[ -4,4,2,0][phase]+r(S(t,3)),
+        y=o.top+5+(phase==2?2:0);
+  R(x,y-3,6,1,10);R(x,y+3,6,1,10);R(x-1,y-2,1,5,10);R(x+6,y-2,1,5,10);
+  R(x+1,y-1,1,2,7);
+  for(let j=0;j<6;j++)R(x+1-j/2,y+4+j,2,1,10);
+  grip(o,1,x-2,y+9);
+  if(phase==2&&i%8<4)glyph('?',x+8,y-6,12)}],
+['Walking',24,10,(t,i)=>{
+  // Two-step gait: weight drops on each contact, rises mid-swing.
+  // Arms swing opposite the same-side leg; head bob lags the body.
+  const ph=t*2, step=S(ph), liftL=Math.max(0,S(ph+.25)), liftR=Math.max(0,-S(ph+.25));
+  const contact=A(S(ph+.5)); // 1 at foot-strike
+  return{y:r(A(S(ph))*1.4),sq:r(contact*1.6)-1,lean:1+(i%12==6?-1:0),
+    fl:[r(step*4),r(liftL*3)],fr:[r(-step*4),r(liftR*3)],
+    hl:[r(step*3),r(liftR*1)],hr:[r(-step*3),r(liftL*1)],
+    look:[2,at(t,.7,.82)?1:0],eye:i==17?'closed':'open',droop:0};
+},(t,o,i)=>{for(let x=0;x<W;x+=8)R((x-i*2+128)%64,45,3,1,11);
+  if(i%12==0||i%12==6)R(o.cx-9,44,3,1,11)}], // dust puff on contact,
+['Running',16,12,(t,i)=>{
+  // Flight phase + hard lean; arms pump, feet kick back, tail streams.
+  const ph=t*2, step=S(ph), air=A(S(ph));
+  return{y:r(air*4),sq:r(air*2.4)-2,lean:5,eye:'sq',look:[3,0],
+    fl:[r(step*6),r(Math.max(0,S(ph+.25))*5)],
+    fr:[r(-step*6),r(Math.max(0,-S(ph+.25))*5)],
+    hl:[-3,r(step*4)],hr:[-3,r(-step*4)],tail:[-6,7],perk:1};
+},(t,o,i)=>{for(let j=0;j<4;j++)R((54-i*9+j*19+640)%22,18+j*6,7,1,11);
+  if(i%8==2||i%8==6){R(o.cx-12,43,4,1,11);R(o.cx-14,42,2,1,11)}}],
+['Success',36,12,t=>{
+  // 1) Disbelief: he does not celebrate yet. He checks. Twice.
+  if(t<.22){const blink=at(t,.09,.13)||at(t,.17,.20);
+    return{sq:r(S(t,2)*.5),eye:blink?'closed':t<.09?'open':'wide',
+      look:[t<.09?2:3,t<.09?1:0],lean:1,mouth:t>.13?2:0,
+      hl:[0,1],hr:[0,2],droop:t<.09?1:0}}
+  // 2) It sinks in -> crouch anticipation, tail loads like a spring.
+  if(t<.36){const u=(t-.22)/.14;
+    return{sq:-r(u*5),eye:'sq',lean:r(u*2),mouth:3,
+      hl:[0,r(u*4)],hr:[1,r(u*3)],fl:[-1,0],fr:[1,0],
+      droop:r(u*2),tail:[r(u*4),r(u*10)]}}
+  // 3) Jump: fast launch, hang at apex, gravity wins on the way down.
+  if(t<.62){const u=(t-.36)/.26,arc=Math.sin(u*Math.PI);
+    return{y:r(Math.pow(arc,.8)*12),x:r(u*2),sq:u<.25?3:u>.8?-2:1,
+      eye:'happy',mouth:4,perk:1,lean:r((.5-u)*3),
+      hl:[-1,-8+r(u*3)],hr:[1,-6-r(u*2)],           // arms up, uneven
+      fl:[-1,r(arc*3)],fr:[2,r(arc*2)],tail:[0,-4]}} // tail trails up late
+  // 4) Land with weight: deep squash, one stumble step to catch himself.
+  if(t<.80){const u=(t-.62)/.18;
+    return{x:2,sq:u<.35?-4:u<.65?-2:1,eye:u<.3?'closed':'happy',
+      lean:u<.5?3:1,mouth:3,hl:[-2,2],hr:[2,-2],
+      fl:[u<.5?-3:-1,0],fr:[u<.5?3:1,u<.5?0:1],tail:[3,8]}}
+  // 5) Proud settle: chest out, hands on hips, smug. Tail celebrates LAST.
+  const u=(t-.80)/.20;
+  return{x:2,sq:2-r(u*2)+r(S(t,3)*.5),eye:u<.25?'happy':'smug',
+    look:[0,-1],lean:-1,mouth:3,perk:1,
+    hl:[-2,3],hr:[2,3],fl:[-2,0],fr:[2,0],
+    tail:[r(S(t,6)*3),-2-r(A(S(t,6))*4)]}},           // tail wag starts late
+ (t,o)=>{
+  // Sparkles only burst once he lands — confetti respects physics too.
+  if(t>.60)for(let i=0;i<12;i++){const a=i*.52+.4,d=8+(t-.60)*55;
+    const x=29+Math.cos(a)*d,y=30+Math.sin(a)*d*.55+d*d/90;
+    if(y<45){px(x,y,[8,10,12,6][i%4]);px(x+1,y,[8,10,12,6][i%4])}}
+  if(at(t,.13,.22))glyph('!',46,14,8)}],              // tiny "wait, really?",
+['Error',36,12,(t,i)=>{
+  // 1) Flinch: whole body recoils before his brain catches up.
+  if(t<.12)return{x:-3,sq:3,eye:'wide',lean:-3,perk:1,mouth:2,
+    hl:[-2,-5],hr:[2,-7],fl:[-2,1],fr:[1,0],tail:[0,-5]}
+  // 2) Freeze. X eyes. Only micro-tremble — shock is stillness.
+  if(t<.34)return{x:-2+(i%2?1:0),sq:1,eye:'x',lean:-1,
+    hl:[-2,-3],hr:[2,-4],droop:1,tail:[1,6]}
+  // 3) Head shake, decaying like a real "no no no".
+  if(t<.58){const u=(t-.34)/.24,amp=(1-u)*3;
+    return{x:-1,sq:-2,eye:'x',lean:r(S(t,10)*amp),mouth:2,
+      hl:[0,3],hr:[0,3],droop:3,tail:[2,12]}}
+  // 4) Embarrassed: droop, look away, fidget. He knows it was him.
+  if(t<.84){const u=(t-.58)/.26;
+    return{x:-1,sq:-3+r(S(t,2)*.5),eye:'half',look:[-3,1],lean:-2,
+      mouth:2,droop:4,hl:[1,4+(i%4<2?0:1)],hr:[-1,4+(i%4<2?1:0)],
+      fl:[-1,0],fr:[1,i%8<4?1:0],tail:[1,17]}}
+  // 5) Recovery breath: inhale, blink it off, back to work.
+  const u=(t-.84)/.16;
+  return{x:r(-1+u),sq:r(S(u/2)*2)-1,eye:u<.4?'closed':'open',
+    look:[0,0],lean:0,mouth:0,droop:r((1-u)*3),
+    hl:[0,1],hr:[0,1],tail:[0,r((1-u)*10)]}},
+ (t,o,i)=>{
+  if(t<.45){glyph('!',48,8,9);if(t>.08)glyph('!',52,9,9)}
+  if(at(t,.58,.84)&&i%6<3){px(o.cx-14,o.top+6+(i%3),12);px(o.cx+13,o.top+8,12)}}], // sweat,
+['Sleeping',48,6,t=>{
+  // Irregular breathing: two sines beating = never metronome-perfect.
+  const breath=S(t)*1.2+S(t,2.7)*.6;
+  const snore=at(t,.36,.50),dream=at(t,.68,.84),shift=at(t,.86,.97);
+  return{
+    x:shift?r(S((t-.86)/.22)*2):0,                    // rolls over once
+    sq:-3+r(breath)+(snore?-1:0),
+    eye:dream?'happy':'closed',
+    mouth:snore?3:dream?3:0,
+    lean:shift?2:r(S(t)*1),
+    droop:3,perk:at(t,.60,.64)?1:0,                   // horn twitch mid-dream
+    hl:[1,3],hr:[-1,3+(snore?1:0)],
+    fl:[-1,0],fr:[1,0],
+    tail:[1,18-r(A(S(t)))] }},                        // tail rests, breathes
+ (t,o)=>{
+  for(let i=0;i<3;i++){const u=(t+i/3)%1;
+    glyph('Z',42+u*14+r(S(u,2)*2),24-u*20,i%2?4:6)}
+  if(at(t,.68,.84))glyph('*',16,12,10)}],              // dream sparkle,
+['Waking up',40,10,(t,i)=>{
+  // 1) Stir: something disturbed him. He resents it.
+  if(t<.18)return{x:r(S(t,3)*1.5),sq:-3,eye:'closed',lean:r(S(t,2)*2),
+    droop:3,tail:[0,16],hl:[1,3],hr:[-1,3]}
+  // 2) Grumpy half-eyes. Judging the morning. Judging you.
+  if(t<.36)return{sq:-2,eye:'half',look:[t<.27?-2:2,1],lean:-1,
+    mouth:2,droop:3,hl:[0,3],hr:[0,2],tail:[1,14]}
+  // 3) The big stretch, with tremble at full extension.
+  if(t<.60){const u=(t-.36)/.24,e=Math.sin(Math.min(1,u*1.15)*Math.PI/2);
+    return{sq:r(e*5),y:r(e*1),eye:'sq',mouth:4,perk:u>.5?1:0,
+      lean:r(S(t,16)*e),                              // tremble
+      hl:[-2,-r(e*9)],hr:[2,-r(e*8)],                 // arms up, one lazier
+      fl:[-2,0],fr:[2,0],tail:[0,r(12-e*16)]}}
+  // 4) Yawn: lean back, mouth wide, eyes squeeze shut.
+  if(t<.74){const u=(t-.60)/.14;
+    return{sq:r(3-u*4),eye:'closed',lean:-2,mouth:5,
+      hl:[-1,-4+r(u*6)],hr:[3,2],droop:1,tail:[1,8]}}
+  // 5) Shake it off, decaying.
+  if(t<.88){const u=(t-.74)/.14;
+    return{x:r(S(t,14)*(1-u)*2),sq:-1,eye:'closed',
+      lean:r(S(t,14)*(1-u)*3),hl:[0,1],hr:[0,1],tail:[r(S(t,7)*3),4]}}
+  // 6) Alert. Blink. Ready. (Almost — one last sleepy blink.)
+  return{sq:1,eye:at(t,.93,.96)?'closed':t<.93?'wide':'happy',
+    perk:1,mouth:3,hl:[0,0],hr:[0,0],tail:[0,-2]}}],
+['Permission',40,8,(t,i)=>{
+  // 1) Hopeful lean-in, pleading eyes up at you, sign held high.
+  if(t<.34)return{sq:r(S(t,2)*.7),eye:'wide',look:[1,-1],lean:2,
+    mouth:2,perk:1,hr:false,hl:[0,r(S(t,2))],
+    fl:[0,0],fr:[0,i%8<4?1:0],tail:[0,r(S(t,3)*3)]}
+  // 2) Impatience: foot tap speeds up, lean grows, eyes narrow a touch.
+  if(t<.62){const u=(t-.34)/.28,tap=Math.sin(t*(14+u*22)*Math.PI)>0;
+    return{sq:r(S(t,3)*.6),eye:u>.6?'half':'wide',look:[1,-1],
+      lean:2+r(u*1.5),mouth:2,hr:false,hl:[0,1],
+      fl:[0,0],fr:[0,tap?2:0],droop:r(u*2),tail:[1,r(S(t,5)*4)]}}
+  // 3) The sigh. Full-body deflate. Nobody loves him.
+  if(t<.80){const u=(t-.62)/.18;
+    return{sq:-r(Math.sin(u*Math.PI)*3),eye:'half',look:[0,1],
+      lean:1,mouth:3,droop:3,hr:false,hl:[0,3],
+      fl:[0,0],fr:[0,0],tail:[1,14]}}
+  // 4) Noticed! Perk, happy, tail goes first (it always betrays him).
+  const u=(t-.80)/.20;
+  return{sq:r(Math.sin(u*Math.PI)*2),y:u<.4?r(Math.sin(u/.4*Math.PI)*3):0,
+    eye:'happy',look:[1,-1],lean:2,mouth:4,perk:1,hr:false,
+    hl:[0,-3],fl:[0,1],fr:[0,0],tail:[r(S(t,8)*3),-4]}},
+ (t,o,i)=>{
+  const b=r(S(t,2)),hope=t<.62,sigh=at(t,.62,.80);
+  R(47,19+b+(sigh?2:0),2,14,11);                       // sign pole sags on sigh
+  R(41,8+b+(sigh?2:0),15,11,7);
+  glyph('?',47,11+b+(sigh?2:0),1);
+  R(i%12<6?43:50,15+b+(sigh?2:0),4,2,i%12<6?8:9);     // yes/no lights
+  if(t>=.80)glyph('+',52,6+b,8);                       // noticed sparkle
+  grip(o,1,46,30+b+(sigh?2:0))}],
+['Debugging',40,12,t=>{
+  // Notice -> squint -> poke -> recoil -> stalk -> pounce -> inspect.
+  if(t<.18)return{lean:1,look:[r(t*14),1],eye:'open',hr:[1,0]};              // spots it
+  if(t<.38)return{lean:3,sq:-1,look:[3,1],eye:'smug',droop:1,hr:[2,2]};      // suspicious squint
+  if(t<.46)return{lean:4,sq:-2,look:[3,1],eye:'sq',hr:[7,6]};                // the poke
+  if(t<.56)return{x:-3,y:3,sq:2,lean:-3,eye:'wide',hl:[-2,-5],hr:[2,-5]};    // recoil!
+  if(t<.72)return{x:-1,sq:-3,lean:2,look:[3,1],eye:'smug',droop:1,
+    hl:[0,3],hr:[0,3]};                                                       // stalk, low
+  if(t<.8)return{x:3,y:5,sq:3,lean:4,eye:'sq',hl:[2,-4],hr:[4,4]};           // pounce
+  if(t<.88)return{x:3,sq:-3,eye:'wide',look:[2,1],hr:[3,5]};                 // caught? inspect
+  return{x:2,y:2,sq:1,eye:'happy',mouth:3,perk:1,hl:[0,-6],hr:[0,-6]};       // fixed it
+},(t,o,i)=>{
+  const bx=t<.46?46+r(S(t,9)):t<.56?52:t<.8?50-r((t-.56)*22):47;
+  const by=t>=.46&&t<.56?38:t>=.8?43:43;
+  if(t<.88){R(bx,by,3,2,9);px(bx-1,by+2,9);px(bx+3,by+2,9);px(bx+3,by-1,9);
+    if(at(t,.38,.46))glyph('!',bx+5,by-8,10)}
+  else{glyph('*',bx,by-5,10);glyph('+',bx-6,by-7,8);glyph('+',bx+6,by-3,12)}
+  if(at(t,.18,.38)&&i%6<3)glyph('?',50,26,12)}],
+['Splitting',40,12,t=>{
+  // Strain builds in waves, tremble grows, pop, clones stagger out.
+  if(t<.14)return{sq:-r(t*20),eye:'sq',droop:1,hl:[1,3],hr:[-1,3]};          // inhale/crouch
+  if(t<.34){const a=(t-.14)/.2;return{sq:-3-r(a*3),eye:'sq',droop:2,
+    x:r(S(t,26)*a*2),lean:r(S(t,18)*a*2),mouth:5}};                           // trembling strain
+  if(t<.4)return{sq:4,y:3,eye:'wide',perk:1,hl:[-2,-8],hr:[2,-8]};           // POP stretch
+  return{hide:1};
+},(t,o,i)=>{
+  if(t<.4){if(t>.3&&i%3==0)glyph('*',10+r(S(t,13)*3),20,10);
+    if(t>.34)glyph('*',44,16,6);return}
+  const u=Math.min(1,(t-.4)*2.2);
+  // Stagger: centre pops first, left dizzy, right excited.
+  const pop=(delay)=>Math.max(0,Math.min(1,(u-delay)*2.4));
+  const settle=at(t,.82,1);
+  // centre: proud, steady hop
+  mini(27,44-r(S(u/2)*14)-r(A(S(t,2))*2),i%13==0,settle?1:2);
+  // left: dizzy — low wobbly hops, frequent blinks, drifts
+  const ul=pop(.18);
+  if(ul>0)mini(27-r(19*ul)+r(S(t,5)*1.5),44-r(S(ul/2)*8)-r(A(S(t,3+.5))*1),
+    i%5<2,0);
+  // right: excited — high fast hops, arrives early
+  const ur=pop(.08);
+  if(ur>0)mini(27+r(19*ur),44-r(S(ur/2)*12)-r(A(S(t,4))*3),i%17==0,2);
+  if(u<.35){glyph('*',12,22,6);glyph('*',42,18,6);glyph('+',27,12,10)}
+  if(settle&&i%8<4)glyph('+',24,24,8)}],
+['Merging',40,12,t=>{
+  if(t<.52)return{hide:1};
+  // Absorption pulses timed to each clone landing, then wobble decay.
+  if(t<.6)return{sq:5,y:2,eye:'sq',perk:1,hl:[-2,-6],hr:[2,-6]};
+  if(t<.68)return{sq:-4,eye:'wide',lean:-2};
+  if(t<.76)return{sq:3,y:1,eye:'sq',lean:2};
+  if(t<.84)return{sq:-2,eye:'x',lean:r(S(t,14)*2)};                          // dizzy wobble
+  if(t<.92)return{sq:1,eye:'half',lean:r(S(t,9))};
+  return{y:2,sq:1,eye:'happy',mouth:3,perk:1,hl:[0,-6],hr:[0,-6]};
+},(t,o,i)=>{
+  if(t>=.52){if(t<.8)for(const[x,y]of[[8,18],[46,16],[10,38],[48,36]])
+    glyph('+',x,y,6);return}
+  // Eager return, staggered: right first, centre, dizzy left last.
+  const run=(delay)=>Math.max(0,Math.min(1,(t-delay)/.34));
+  const ur=run(.02),uc=run(.1),ul=run(.18);
+  if(ur<1)mini(27+r(19*(1-ur*ur)),44-r(A(S(t,4))*3),i%15==0,2);
+  if(uc<1)mini(27,44-r(A(S(t,2.5))*2),i%11==0,1);
+  if(ul<1)mini(27-r(19*(1-ul*ul))+r(S(t,6)),44-r(A(S(t,3))*1),i%5<2,0);
+  if(i%7<3)glyph('*',30,20,10)}],
+['Dancing',32,12,t=>{
+  // Groove: anticipation dip before each bounce, off-beat arm accents,
+  // a spin in the middle, freeze pose at the end.
+  if(at(t,.56,.72)){const u=(t-.56)/.16;                                     // spin
+    return{x:r(S(u)*5),y:r(A(S(u))*3),lean:r(S(u)*5),eye:u<.5?'wide':'happy',
+      look:[r(S(u)*3),0],hl:[-2,-7],hr:[2,-7],sq:r(A(S(u))*2)}}
+  if(t>=.9)return{y:2,sq:2,lean:-2,eye:'happy',mouth:3,perk:1,
+    hl:[-2,-8],hr:[2,-3],fl:[0,2]};                                           // freeze!
+  const beat=t*4, bounce=A(S(beat)), dip=S(beat+.5)>0.86?-2:0;
+  return{x:r(S(t,2)*4),y:r(bounce*3)+dip,sq:r(-bounce*2)+1+(dip?-1:0),
+    lean:r(S(t,2)*3),eye:'happy',mouth:2,
+    hl:[-1,r(S(t,4)*6)-2],hr:[1,r(-S(t,4)*6)-2],
+    fl:[0,S(beat)>0?3:0],fr:[0,S(beat)<0?3:0],perk:bounce>.9?1:0};
+},(t,o,i)=>{glyph('n',3,10+(i%10),12);glyph('n',55,22-(i%10),10);
+  if(i%16==8)glyph('*',30,8,10)}],
+['Sneezing',36,12,t=>{
+  // Tickle -> false start -> recover -> bigger false start -> hold ->
+  // explosion -> recoil -> sniffle wipe -> embarrassed grin.
+  if(t<.16)return{sq:r(t*14),lean:-r(t*10),eye:'half',mouth:2,perk:1,look:[0,-1]};
+  if(t<.24)return{sq:1,lean:-1,eye:'sq',mouth:3,x:r(S(t,30))};               // false start 1
+  if(t<.36)return{sq:0,eye:'open',look:[2,0],hr:[-4,4]};                     // "I'm fine" wipe
+  if(t<.56)return{sq:r((t-.36)*22),lean:-r((t-.36)*16),eye:'sq',mouth:4,
+    perk:1,x:r(S(t,36)*1.5)};                                                 // building, trembling
+  if(t<.62)return{sq:5,lean:-5,eye:'closed',mouth:2,y:1};                    // the hold
+  if(t<.72)return{sq:-5,lean:7,x:3,eye:'sq',mouth:5,droop:3,hl:[2,4],hr:[2,4]}; // ACHOO
+  if(t<.84)return{x:1,sq:-2,lean:2,eye:'x',droop:3};                         // recoil daze
+  if(t<.93)return{eye:'half',hr:[-6,5],look:[1,1]};                          // sniffle wipe
+  return{eye:'happy',mouth:2,perk:1,sq:1,hl:[0,-3],hr:[0,-3]};               // embarrassed
+},(t,o,i)=>{
+  if(at(t,.62,.8))for(let k=0;k<11;k++)
+    px(45+(t-.62)*90+k%3*3,28+(k-5)*(t-.55)*10,k%2?12:7);
+  if(at(t,.16,.24))glyph('?',44,18,12);
+  if(at(t,.84,.93)&&i%4<2)R(40,34,2,2,12)}],
+['Tail chase',36,14,t=>{
+  // Notice tail -> crouch wiggle -> accelerating circles -> catch
+  // attempt -> dizzy stagger -> sit, tail wins.
+  if(t<.14)return{look:[3,1],eye:'wide',lean:2,hr:[2,2],tail:[2,4]};
+  if(t<.26)return{sq:-3,lean:3,look:[3,1],eye:'sq',x:r(S(t,24)),
+    hl:[0,3],hr:[0,3],tail:[0,6]};                                            // butt wiggle
+  if(t<.72){const u=(t-.26)/.46,sp=1+u*2.2;                                  // accelerating
+    return{x:r(S(t,2*sp)*7),lean:r(S(t,2*sp)*5),y:r(A(S(t,4*sp))*2.4),
+      look:[r(S(t+.08,2*sp)*3),1],eye:'wide',sq:r(A(S(t,4*sp))*1.6)-1,
+      fl:[0,r(A(S(t,4*sp))*3)],fr:[0,r(A(-S(t,4*sp))*3)],
+      tail:[r(-16+S(t,2*sp)*16),r(S(t,4*sp)*6)+5]}}
+  if(t<.82)return{x:4,y:4,sq:3,lean:5,eye:'sq',hl:[3,-3],hr:[5,3],
+    tail:[-4,2]};                                                             // lunge!
+  if(t<.94)return{x:r(S(t,7)*3),lean:r(S(t,7)*3),eye:'x',sq:-2,droop:2,
+    look:[r(S(t,5)*2),0]};                                                    // dizzy stagger
+  return{sq:-3,eye:'half',droop:3,tail:[1,14],hl:[1,3],hr:[-1,3]};           // sit, defeated
+},(t,o,i)=>{if(at(t,.82,.94))glyph('*',14+(i%5)*7,14+(i%3)*4,10);
+  if(at(t,.26,.72)&&i%6<2)R(o.cx-13,44,3,1,11)}],
+['Rubber duck',40,8,(t,i)=>{
+  // Explains with gestures, pauses to listen, duck "answers",
+  // realization, grateful nod.
+  if(t<.42)return{hr:false,look:[3,0],lean:1,mouth:i%4<2?3:1,
+    hl:[0,i%8<4?-4:0],eye:'open',sq:i%8<4?1:0};                              // explaining
+  if(t<.58)return{hr:false,look:[3,1],lean:2,eye:'half',hl:[0,2]};           // listening…
+  if(t<.68)return{hr:false,look:[3,0],lean:0,eye:'wide',perk:1,sq:2};        // wait. WAIT.
+  if(t<.8)return{y:4,sq:3,eye:'wide',mouth:4,perk:1,hl:[0,-7],hr:[0,-7]};    // realization hop
+  return{hr:false,look:[3,1],eye:'happy',mouth:3,lean:r(S(t,3)),
+    hl:[0,-2],sq:1};                                                          // thanks, duck
+},(t,o,i)=>{
+  const x=o.cx+16,y=31+r(S(t,2))+(at(t,.58,.68)?-1:0);
+  R(x,y+5,10,5,10);R(x,y,6,6,10);px(x+2,y+2,1);R(x-2,y+3,3,2,9);
+  grip(o,1,x+2,y+10);
+  if(at(t,.42,.58)&&i%8<5)glyph('n',x+2,y-9,12);                              // duck speaks
+  if(at(t,.68,.85))glyph('!',48,16,10);
+  if(t>=.85&&i%6<3)glyph('+',x+3,y-8,8)}],
+['Bug snack',36,10,t=>{
+  // Spot -> stalk low -> wiggle -> pounce -> chew -> swallow -> proud.
+  if(t<.16)return{look:[3,-1],eye:'wide',perk:1,sq:1,hr:[1,-2]};
+  if(t<.4)return{sq:-3,lean:3,look:[3,-1],eye:'smug',x:r((t-.16)*8),
+    hl:[0,3],hr:[0,3],tail:[0,8]};                                            // stalk
+  if(t<.5)return{x:2,sq:-4,lean:3,eye:'sq',look:[3,0],
+    hl:[0,3],hr:[0,3]};                                                       // wiggle (x jitter in props time)
+  if(t<.6)return{x:6,y:6,sq:3,lean:5,eye:'sq',mouth:5,hl:[3,-3],hr:[5,2]};   // pounce
+  if(t<.66)return{x:6,sq:-3,eye:'wide',mouth:5,hr:[4,4]};                    // catch!
+  if(t<.86)return{x:5,mouth:(t*26&1)?3:1,eye:'happy',sq:(t*13&1)?-1:1,
+    lean:r(S(t,6))};                                                          // chew pulses
+  if(t<.93)return{x:5,sq:3,eye:'closed',mouth:2,perk:1};                     // swallow stretch
+  return{x:4,y:2,sq:1,eye:'happy',mouth:3,perk:1,hl:[0,-6],hr:[0,-6]};       // proud
+},(t,o,i)=>{
+  if(t<.58){const bx=48+r(S(t,7)*2),by=18+r(S(t,11)*3);
+    R(bx,by,3,2,8);px(bx-1,by-1,7);px(bx+3,by-1,7);
+    if(at(t,.4,.5)&&i%4<2)glyph('!',bx+5,by-7,9)}
+  if(at(t,.86,.93)&&i%4<2)glyph('*',44,24,10)}],
+['Ship it',36,10,t=>{
+  // Inspect -> pat rocket -> countdown crouch -> launch -> salute ->
+  // watch it go -> proud chest -> wave.
+  if(t<.2)return{look:[3,0],lean:2,eye:'smug',hr:[3,1]};                     // inspecting
+  if(t<.3)return{look:[3,0],lean:1,eye:'happy',hr:[6,-2]};                   // pat pat
+  if(t<.44)return{sq:-r((t-.3)*22),eye:'sq',look:[2,-1],droop:1,
+    hl:[0,3],hr:[0,3]};                                                       // countdown crouch
+  if(t<.52)return{sq:4,y:3,eye:'wide',perk:1,hl:[-2,-8],hr:[2,-8]};          // liftoff!
+  if(t<.72)return{look:[2,-2],eye:'happy',mouth:3,perk:1,hr:[3,-9],
+    hl:[0,2],sq:1};                                                           // salute, watching
+  if(t<.86)return{sq:2,eye:'smug',mouth:3,perk:1,hl:[-1,3],hr:[1,3]};        // proud chest
+  return{y:2,sq:1,eye:'happy',mouth:3,hr:[3,-8+(t*40&1)*2],hl:[0,-3]};       // wave goodbye
+},(t,o,i)=>{
+  const x=45,y=t<.44?30:t<.52?30-r((t-.44)*60):30-r(5+(t-.52)**2*220);
+  if(y>-12){R(x,y,4,9,7);R(x+1,y-2,2,2,9);R(x+1,y+2,2,2,12);
+    R(x-1,y+6,1,3,9);R(x+4,y+6,1,3,9);
+    if(t>=.44)R(x+1,y+9,2,3+(t*36&3),10);
+    if(t<.3)grip(o,1,x-1,y+6)}
+  if(at(t,.44,.6))for(let k=0;k<6;k++)R(40+k*3,42-(k%3)*2,2,2,11);
+  if(t>=.72&&i%6<3)glyph('*',50,12,10)}],
+['Visor boot',40,10,t=>{
+  // Groggy: slumped dark visor, flicker, stuttering progress,
+  // eyes crack, yawn-stretch, shake, alert, ready bounce.
+  if(t<.3)return{ec:8,eye:'none',sq:-3,droop:4,tail:[0,16],hl:[1,3],hr:[-1,3]};
+  if(t<.44)return{ec:8,eye:(t*40&1)?'closed':'none',sq:-2,droop:3,tail:[0,15]};
+  if(t<.56)return{ec:8,eye:'half',sq:-1,droop:2,look:[0,1],mouth:2};
+  if(t<.7)return{sq:4,eye:'sq',mouth:5,hl:[-2,-9],hr:[2,-9],perk:1};         // yawn stretch
+  if(t<.8)return{x:r(S(t,16)*2),eye:'closed',lean:r(S(t,16)*2)};             // shake awake
+  if(t<.9)return{eye:'wide',perk:1,sq:2,look:[0,-1]};                        // alert!
+  return{y:2,sq:1,eye:'happy',mouth:3,perk:1,hl:[0,-5],hr:[0,-5]};           // ready
+},(t,o,i)=>{
+  if(t<.56){glyph('>',o.fx-8,o.fy+2,8);
+    const prog=t<.3?t*1.4:t<.44?.42+(t-.3)*.4:.48+(t-.44)*3.4;                // stutters, then fills
+    R(o.fx-4,o.fy+4,Math.min(12,r(prog*12)),1,8);
+    if(i%4<2&&t<.44)R(o.fx-4+Math.min(12,r(prog*12)),o.fy+2,2,3,8)}
+  if(at(t,.56,.7)&&i%5<3)glyph('Z',46,18,4);
+  if(t>=.9&&i%6<3)glyph('+',48,14,8)}]
+];
+function build([name,n,fps,pose,prop]){let T={x:45,y:25},vx=0,vy=0;const frames=[];
+ for(let pass=0;pass<3;pass++)for(let i=0;i<n;i++){const t=i/n,p=pose(t,i),a=p.tail||[0,0];
+  const gx=Math.min(60,27+(p.x||0)+18-(p.lean||0)+a[0]+r(S(t)*1.5)),gy=42-17-(p.sq||0)-(p.y||0)+1+a[1]+r(S(t+.25));
+  vx=(vx+(gx-T.x)*.28)*.62;vy=(vy+(gy-T.y)*.28)*.62;T.x+=vx;T.y+=vy;
+  if(pass<2)continue;G=new Uint8Array(W*H);R(14,45,27,1,3);
+  const o=p.hide?{}:fork(p,{x:r(T.x),y:Math.min(38,r(T.y))});if(prop)prop(t,o,i);frames.push(G)}
+ return{name,fps,frames}}
+const L=AN.map(build),$=id=>document.getElementById(id);
+function draw(cv,f){const c=cv.getContext('2d');c.clearRect(cv._x||0,0,W,H);f.forEach((k,i)=>{if(k){c.fillStyle=PAL[k];c.fillRect((cv._x||0)+i%W,i/W|0,1,1)}})}
+let cur=0,clock=0,on=!matchMedia('(prefers-reduced-motion:reduce)').matches,last=performance.now(),shown=-1,gt=0;
+const idx=(a,t)=>Math.floor(t*a.fps)%a.frames.length;
+const cells=L.map((a,i)=>{const b=document.createElement('button'),g=document.createElement('button'),cv=document.createElement('canvas');
+ b.textContent=a.name;cv.width=W;cv.height=H;g.append(cv,a.name);b.onclick=g.onclick=e=>{select(i);if(e.currentTarget==g)scrollTo({top:0})};$('list').append(b);$('grid').append(g);draw(cv,a.frames[0]);return{b,cv,f:0}});
+function select(i){cur=i;clock=0;shown=-1;cells.forEach((c,j)=>c.b.setAttribute('aria-pressed',i==j))}
+function ansi(f){let s='';for(let y=4;y<48;y+=2){for(let x=0;x<W;x++){const a=PAL[f[y*W+x]],b=PAL[f[(y+1)*W+x]];s+=a||b?`<span style="color:${a||b}${a&&b?';background:'+b:''}">${a?'▀':'▄'}</span>`:' '}s+='\n'}return s}
+function loop(now){const d=Math.min(.1,(now-last)/1000)*$('spd').value*on;last=now;clock+=d;gt+=d;
+ const a=L[cur],k=idx(a,clock);if(k!=shown){shown=k;draw($('stage'),a.frames[k]);$('info').textContent=`Frame ${k+1}/${a.frames.length}, ${a.fps} fps`;if(!$('tty').hidden)$('tty').innerHTML=ansi(a.frames[k])}
+ cells.forEach((c,i)=>{const j=idx(L[i],gt);if(j!=c.f){c.f=j;draw(c.cv,L[i].frames[j])}});requestAnimationFrame(loop)}
+const lbl=()=>$('play').textContent=on?'Pause':'Play';$('play').onclick=()=>{on=!on;lbl()};lbl();
+$('step').onclick=()=>{on=false;lbl();clock=(shown+1.01)/L[cur].fps};
+$('spd').oninput=e=>$('sv').textContent=e.target.value+'×';
+$('term').onclick=e=>{$('tty').hidden=!$('tty').hidden;e.target.textContent=$('tty').hidden?'Show terminal view':'Hide terminal view';shown=-1};
+const dl=window.claude?.use?claude.use('downloads'):Promise.resolve(null);
+async function save(filename,data){try{const d=await dl;if(d)await d.save({filename,data});else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data]));a.download=filename;a.click()}$('msg').textContent='Export requested: '+filename}catch(e){$('msg').textContent='Not saved. '+(e.message||'')}}
+const slug=s=>s.toLowerCase().replace(/ /g,'-');
+const data=()=>JSON.stringify({width:W,height:H,palette:PAL,animations:Object.fromEntries(L.map(a=>[slug(a.name),{fps:a.fps,frames:a.frames.map(f=>Array.from(f,k=>k.toString(36)).join(''))}]))});
+$('png').onclick=()=>{const a=L[cur],cv=document.createElement('canvas');cv.width=W*a.frames.length;cv.height=H;a.frames.forEach((f,i)=>{cv._x=i*W;draw(cv,f)});cv.toBlob(b=>save(`fork-${slug(a.name)}-${W}x${H}.png`,b))};
+$('json').onclick=()=>save('fork.json',data());
+$('cli').onclick=()=>save('fork-player.txt',`// Rename to fork.mjs, put fork.json beside it, run: node fork.mjs coding 1
+import fs from 'node:fs';
+const TC=/truecolor|24bit/.test(process.env.COLORTERM||'');
+const d=JSON.parse(fs.readFileSync(new URL('./fork.json',import.meta.url)));
+export function frame(name,i){const f=d.animations[name].frames[i],c=(x,y)=>d.palette[parseInt(f[y*d.width+x],36)],col=h=>{const v=[1,3,5].map(j=>parseInt(h.slice(j,j+2),16));if(TC)return '2;'+v.join(';');const[r,g,b]=v.map(n=>Math.round(n/51));return '5;'+(16+36*r+6*g+b)};
+let x0=d.width,x1=0,y0=d.height;for(const g of d.animations[name].frames)for(let k=0;k<g.length;k++)if(g[k]!='0'){const x=k%d.width;x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,k/d.width|0)}let s='';
+for(let y=y0&~1;y<d.height;y+=2){for(let x=x0;x<=x1;x++){const a=c(x,y),b=c(x,y+1);s+=a||b?'\\x1b[38;'+col(a||b)+(a&&b?';48;'+col(b):'')+'m'+(a?'▀':'▄')+'\\x1b[0m':' '}s+='\\n'}return s}
+export function play(name='idle',speed=1){const a=d.animations[name];let i=0;process.stdout.write('\\x1b[2J\\x1b[?25l');const t=setInterval(()=>process.stdout.write('\\x1b[H'+frame(name,i++%a.frames.length)),1000/a.fps/speed);return()=>{clearInterval(t);process.stdout.write('\\x1b[?25h')}}
+if(process.argv[2]){const stop=play(process.argv[2],+process.argv[3]||1);process.on('SIGINT',()=>{stop();process.exit()})}
+`);
+select(0);requestAnimationFrame(loop);
+</script>

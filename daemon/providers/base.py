@@ -148,6 +148,8 @@ class ProviderAdapter(ABC):
                 await self._backoff(attempt, f"transport error: {exc}")
                 continue
             if response.status_code in RETRYABLE_STATUS and attempt < attempts - 1:
+                if self._is_quota_error(response):
+                    raise self._error(response)
                 await self._backoff(attempt, f"HTTP {response.status_code}",
                                     retry_after=response.headers.get("Retry-After"))
                 continue
@@ -180,6 +182,8 @@ class ProviderAdapter(ABC):
                 ) as response:
                     if response.status_code in RETRYABLE_STATUS and attempt < attempts - 1:
                         await response.aread()
+                        if self._is_quota_error(response):
+                            raise self._error(response)
                         await self._backoff(attempt, f"HTTP {response.status_code}",
                                             retry_after=response.headers.get("Retry-After"))
                         continue
@@ -236,6 +240,19 @@ class ProviderAdapter(ABC):
         _logger.debug("retrying %s in %.1fs (%s)", self.id, delay, reason)
         await asyncio.sleep(delay)
 
+    @staticmethod
+    def _is_quota_error(response: httpx.Response) -> bool:
+        """Daily/quota 429s do not clear by retrying in seconds."""
+        if response.status_code != 429:
+            return False
+        try:
+            body = response.text.lower()
+        except Exception:  # noqa: BLE001
+            return False
+        return any(marker in body for marker in (
+            "free-models-per-day", "quota", "daily limit",
+            "insufficient_quota", "billing"))
+
     def _error(self, response: httpx.Response) -> ProviderError:
         body = ""
         try:
@@ -245,14 +262,24 @@ class ProviderAdapter(ABC):
         from ..security import redact
 
         hint = None
-        if response.status_code in (401, 403):
+        message = None
+        if response.status_code == 429 and self._is_quota_error(response):
+            message = (f"{self.display_name} free daily limit hit. "
+                       "It resets at midnight UTC; add credits, wait, "
+                       "or switch provider (Kilo free needs no key: "
+                       "daemon auth add --provider kilo).")
+            hint = "Quota exhausted; retrying now will not help."
+        elif response.status_code in (401, 403):
             hint = "Check the API key for this provider (daemon auth test)."
         elif response.status_code == 429:
-            hint = "Rate limited or quota exceeded; retry shortly."
+            hint = "Rate limited; retry shortly or rotate free models."
         return ProviderError(
-            f"{self.display_name} HTTP {response.status_code}: {redact(body)}",
+            message or f"{self.display_name} HTTP {response.status_code}: "
+                       f"{redact(body)}",
             provider=self.id, status=response.status_code,
-            retryable=response.status_code in RETRYABLE_STATUS, hint=hint)
+            retryable=(response.status_code in RETRYABLE_STATUS
+                       and not self._is_quota_error(response)),
+            hint=hint)
 
     # -- conversation helpers ------------------------------------------------
 

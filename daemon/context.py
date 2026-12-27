@@ -72,11 +72,12 @@ class DaemonContext:
     # ------------------------------------------------------------ factories
 
     def build_runtime(self, *, ui=None, session=None, role="build",
-                      extra_context=None) -> AgentRuntime:
+                      extra_context=None, registry=None,
+                      system_prompt=None) -> AgentRuntime:
         return AgentRuntime(
             adapter=self.adapter,
             model=self.model,
-            registry=self.registry,
+            registry=registry or self.registry,
             permissions=self.permissions,
             session=session or self.session,
             ui=ui,
@@ -86,6 +87,7 @@ class DaemonContext:
             checkpoints=self.checkpoints,
             index=self.index,
             role=role,
+            system_prompt=system_prompt,
             extra_context=extra_context,
             env_dir=self.env_dir,
             setup_started_at=self.setup_started_at,

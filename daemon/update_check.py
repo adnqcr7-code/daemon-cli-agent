@@ -46,20 +46,23 @@ def check_for_update(current_version: str, home: Path, *,
 
 def _fetch_latest_version() -> str | None:
     try:
-        response = httpx.get(
-            _RELEASE_URL,
-            headers={
-                "Accept": "application/vnd.github+json",
-                "User-Agent": "daemon-cli-agent",
-            },
-            timeout=httpx.Timeout(2.0, connect=1.0),
-            follow_redirects=True,
-        )
+        from .http_client import sync_client
+
+        with sync_client() as client:
+            response = client.get(
+                _RELEASE_URL,
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "User-Agent": "daemon-cli-agent",
+                },
+                timeout=httpx.Timeout(2.0, connect=1.0),
+                follow_redirects=True,
+            )
         if response.status_code == 404:
             return ""
         response.raise_for_status()
         payload: Any = response.json()
-    except (httpx.HTTPError, ValueError) as exc:
+    except Exception as exc:  # update check must never crash the CLI
         _logger.debug("Could not check for updates: %s", exc)
         return None
 

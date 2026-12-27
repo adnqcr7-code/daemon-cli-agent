@@ -26,7 +26,7 @@ The format follows Keep a Changelog; versioning is semantic.
 
 ## [1.0.0] - 2026-11-25
 
-Version 1.0: the full app. The 0.9.0 testable CLI (event kernel,
+Version 1.0: the full app. (Correction 2026-12-26: the Tauri desktop app was removed; DAEMON is terminal-only. Desktop mentions below are historical.) The 0.9.0 testable CLI (event kernel,
 selftest, front door, plan mode, environments, diffs/undo,
 container-first sandbox) plus the Daemon Desktop shell — Agent Studio
 (custom specialists), Tool Registry (built-in tools and MCP servers),

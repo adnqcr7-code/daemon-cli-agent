@@ -39,7 +39,7 @@ _CORE_TOOLS = (
     "read_file", "write_file", "edit_file", "apply_patch",
     "list_dir", "glob", "search_files", "file_info",
     "run_command", "run_tests", "git_status", "git_diff",
-    "compact_context", "memory_note",
+    "compact_context", "memory_note", "todo_write", "bash_output",
 )
 
 

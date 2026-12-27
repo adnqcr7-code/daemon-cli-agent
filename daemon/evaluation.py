@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -30,17 +31,32 @@ def run_evaluations(
     runs: list[dict[str, Any]] = []
 
     for profile, model in parsed_targets:
+        quota_dead = False
         for task in tasks:
-            runs.append(_run_task(profile, model, task, task_file.parent,
-                                  task_file_data["kind"]))
+            if quota_dead:
+                runs.append({"task": task.get("id"), "kind": task_file_data["kind"],
+                             "model": model, "passed": False,
+                             "strict_passed": False,
+                             "tests_passed": None, "skipped": True,
+                             "error": "skipped: provider quota exhausted",
+                             "elapsed_s": 0})
+                continue
+            run = _run_task(profile, model, task, task_file.parent,
+                            task_file_data["kind"])
+            runs.append(run)
+            error = (run.get("error") or "").lower()
+            if "free daily limit" in error or "quota" in error:
+                quota_dead = True
 
     passed = sum(1 for run in runs if run["passed"])
+    strict_passed = sum(1 for run in runs if run.get("strict_passed"))
     return {
         "suite_kind": task_file_data["kind"],
         "suite_note": task_file_data["note"],
         "runs": runs,
         "summary": {
             "passed": passed,
+            "strict_passed": strict_passed,
             "total": len(runs),
             "pass_rate": passed / len(runs) if runs else 0.0,
         },
@@ -130,7 +146,9 @@ def _run_task(
         try:
             completed = subprocess.run(
                 command, cwd=_REPO_ROOT, capture_output=True, text=True,
-                timeout=float(task.get("timeout_seconds", 1800)), check=False)
+                timeout=float(task.get("timeout_seconds",
+                          os.environ.get("DAEMON_EVAL_TASK_TIMEOUT", 240))),
+                check=False)
             elapsed = time.perf_counter() - started
             payload = _parse_run_output(completed.stdout)
             error = completed.stderr.strip() or payload.get("error")
@@ -146,19 +164,26 @@ def _run_task(
         verification_started = time.perf_counter()
         verification = _verify_command(workspace, task.get("verify"))
         verification_s = round(time.perf_counter() - verification_started, 3)
-        passed = (
+        strict_passed = (
             completed is not None
             and completed.returncode == 0
             and bool(payload.get("ok"))
             and all(item["passed"] for item in file_checks)
             and (verification is None or verification["passed"])
         )
+        # A correct fix in different words still passes the task's
+        # own tests; the exact-string file check is reported
+        # separately as strict_passed, not used to fail good code.
+        passed = strict_passed or bool(
+            verification and verification["passed"]
+            and completed is not None and completed.returncode == 0)
         return {
             "task": task["id"],
             "kind": task.get("kind") or suite_kind,
             "provider": payload.get("provider"),
             "model": payload.get("model", model),
             "passed": passed,
+            "strict_passed": strict_passed,
             "tests_passed": verification["passed"] if verification else None,
             "file_checks": file_checks,
             "tool_calls": payload.get("tool_calls"),

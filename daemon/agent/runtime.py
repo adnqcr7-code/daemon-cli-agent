@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import Config
+from ..cost_ledger import CostLedger, ledger_enabled, request_entry, run_outcome_entry
 from ..errors import Interrupted, UsageLimitExceeded
 from ..events import emit as emit_event
 from ..events import message_payload, truncate_content
@@ -44,6 +45,7 @@ from .failure_detector import FailureLoopDetector
 from .optimizer import ContextOptimizer
 from .prompts import build_system_prompt
 from .reflex import ReflexEngine, ReflexStore, ReflexTrajectory
+from .routing import RoutingPolicy
 from .session import Session, redact_safe
 from .tool_selector import ToolSelector
 
@@ -205,6 +207,15 @@ class AgentRuntime:
             self.workspace, config, checkpoints=checkpoints, memory=memory,
             compact_context=self._compact_context_for_tool,
             on_event=self._on_tool_event)
+        # Phase 1: cost ledger + cheap-first routing (opt-in).
+        self._ledger = (CostLedger(self.workspace)
+                        if ledger_enabled(config) else None)
+        self._routing = RoutingPolicy.from_config(config)
+        self._active_model_id = model.model_id
+        self._active_tier = "primary"
+        self._route_escalated = False
+        self._request_counter = 0
+        self._last_provider_latency_s: float | None = None
         session.meta.model = model.model_id
         session.meta.provider = model.provider
         session.meta.workspace = str(self.workspace)
@@ -397,6 +408,11 @@ class AgentRuntime:
         except Exception as exc:  # noqa: BLE001
             _logger.debug("session lock not acquired: %s", exc)
         self._current_task = user_text
+        self._route_escalated = False
+        decision = self._routing.decide(
+            user_text, primary_model=self.model.model_id)
+        self._active_model_id = decision.model_id
+        self._active_tier = decision.tier
         self._tool_prune_reported = False
         # Freeze the system prompt for this run and re-baseline the
         # prefix guard (a REPL reuses the runtime across runs).
@@ -463,6 +479,7 @@ class AgentRuntime:
                             f"{selection.original_count} (saves ~"
                             f"{selection.tokens_saved} tokens per request).",
                             level="debug")
+                    self._maybe_escalate_route()
                     text, calls, usage, thinking = await self._stream_once()
                     if thinking:
                         # Reasoning traces (DeepSeek reasoning_content,
@@ -474,7 +491,9 @@ class AgentRuntime:
                             provider=self.model.provider,
                             model=self.model.model_id)
                     if usage is not None:
-                        await self._record_usage(usage, result)
+                        await self._record_usage(
+                            usage, result,
+                            latency_s=self._last_provider_latency_s)
                     if calls:
                         # Malformed tool-call repair (Phase 3): validate
                         # -> repair -> retry -> fallback to plan-only.
@@ -586,6 +605,13 @@ class AgentRuntime:
                 "interrupted" if result.interrupted else "complete")
             self.session.save()
             self._save_optimization_report(result)
+            if self._ledger is not None:
+                self._ledger.append(run_outcome_entry(
+                    run_id=self.session.meta.id,
+                    outcome=("interrupted" if result.interrupted
+                             else "completed"),
+                    model=self._active_model_id,
+                    provider=self.model.provider))
             self._event("run.finished", {
                 "interrupted": result.interrupted,
                 "duration_s": round(result.duration_s, 3),
@@ -675,8 +701,9 @@ class AgentRuntime:
                     usage = event.usage
         finally:
             # Cumulative time awaiting model responses, across turns.
-            self._timing["provider_s"] += (
-                time.perf_counter() - provider_started)
+            elapsed = time.perf_counter() - provider_started
+            self._timing["provider_s"] += elapsed
+            self._last_provider_latency_s = elapsed
         full_text = "".join(text_parts)
         if thinking_parts and not full_text:
             full_text = ""
@@ -743,7 +770,7 @@ class AgentRuntime:
             messages.append(Message.user(signal.note))
             self._reflex_notice = signal.note
         return ChatRequest(
-            model=self.model.model_id,
+            model=self._active_model_id,
             messages=messages,
             tools=self._tool_specs(),
             system=system,
@@ -856,6 +883,17 @@ class AgentRuntime:
         tool = self.registry.get(call.name)
         summary = _summarize_args(call.arguments)
         await self.ui.tool_start(call.name, summary)
+        # User hooks (Claude-Code style): PreToolUse may block the call.
+        from ..hooks import HookRunner
+        hook_result = await HookRunner(self.config, self.workspace).run(
+            "PreToolUse",
+            {"tool_name": call.name, "tool_input": call.arguments})
+        if hook_result.blocked:
+            message = (f"Blocked by PreToolUse hook: "
+                       f"{hook_result.message or 'no reason given'}")
+            await self.ui.notice(message, level="warn")
+            return ToolResult(tool_call_id=call.id, tool_name=call.name,
+                              content=message, is_error=True)
         decision = self.permissions.check(
             call.name, call.arguments,
             read_only=tool.read_only, mutating=tool.mutating,
@@ -897,6 +935,14 @@ class AgentRuntime:
             "summary": _summarize_args(call.arguments)})
         output = await self.registry.execute(call.name, call.arguments,
                                              self.tool_ctx)
+        from ..hooks import HookRunner as _HookRunner
+        _post = await _HookRunner(self.config, self.workspace).run(
+            "PostToolUse",
+            {"tool_name": call.name, "tool_input": call.arguments,
+             "tool_response": output.content[:2000],
+             "is_error": output.is_error})
+        if _post.additional_context and not output.is_error:
+            output.content += "\n[hook] " + _post.additional_context
         if output.is_error:
             self._failed_tool_calls += 1
         self.tool_selector.record_use(call.name)
@@ -1323,12 +1369,45 @@ class AgentRuntime:
     async def _record_aux_usage(self, usage: Usage) -> None:
         await self._record_usage(usage, self._active_result, check_limits=True)
 
+    def _maybe_escalate_route(self) -> None:
+        """Cheap-first escalation: repeated tool failures move the
+        rest of this run to the primary model."""
+        if self._active_tier != "cheap" or self._route_escalated:
+            return
+        decision = self._routing.decide(
+            self._current_task, primary_model=self.model.model_id,
+            failures=self._failed_tool_calls)
+        if decision.escalated:
+            self._active_model_id = decision.model_id
+            self._active_tier = decision.tier
+            self._route_escalated = True
+            _logger.info("routing escalated to primary: %s",
+                         decision.reason)
+
     async def _record_usage(self, usage: Usage, result: RunResult | None,
-                            *, check_limits: bool = True) -> None:
+                            *, check_limits: bool = True,
+                            latency_s: float | None = None) -> None:
         self.session.add_usage(usage)
         if result is not None:
             result.usage.add(usage)
-        cost = estimate_cost_usd(self.model, usage)
+        # Pricing is only known for the primary model; a routed cheap
+        # model has unknown pricing here, so its cost stays unknown
+        # (None) instead of borrowing the primary's price.
+        cost = (estimate_cost_usd(self.model, usage)
+                if self._active_model_id == self.model.model_id else None)
+        if self._ledger is not None:
+            self._request_counter += 1
+            self._ledger.append(request_entry(
+                run_id=self.session.meta.id,
+                model=self._active_model_id,
+                provider=self.model.provider,
+                usage=usage, estimated_cost_usd=cost,
+                latency_s=latency_s, outcome="ok",
+                route=(self._active_tier
+                       if self._routing.active(self.model.model_id)
+                       else None),
+                request_id=f"{self.session.meta.id}-"
+                           f"{self._request_counter}"))
         if cost is not None:
             if result is not None:
                 result.cost_usd = (result.cost_usd or 0.0) + cost

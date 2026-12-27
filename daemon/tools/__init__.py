@@ -8,12 +8,14 @@ from .patches import apply_hunks, parse_unified_diff, unified_diff_text
 
 def register_builtin_tools(registry: ToolRegistry) -> ToolRegistry:
     """Register every first-party tool on a fresh registry."""
+    from .background import register_background_tools
     from .codeintel import register_codeintel_tools
     from .design import register_design_tools
     from .fs import register_filesystem_tools
     from .git import register_git_tools
     from .misc import register_misc_tools
     from .shell import register_shell_tools
+    from .todo import register_todo_tools
     from .web import register_web_tools
 
     register_filesystem_tools(registry)
@@ -23,6 +25,8 @@ def register_builtin_tools(registry: ToolRegistry) -> ToolRegistry:
     register_web_tools(registry)
     register_design_tools(registry)
     register_misc_tools(registry)
+    register_todo_tools(registry)
+    register_background_tools(registry)
     return registry
 
 

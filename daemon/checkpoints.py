@@ -12,6 +12,7 @@ import json
 import shutil
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,12 @@ from .tools.patches import unified_diff_text
 
 _logger = get_logger("checkpoints")
 _KEEP = 20
+# Sidecar metadata inside each checkpoint dir, so a checkpoint created
+# outside a full daemon run (no event-log entry) is still discoverable
+# by `daemon undo` from disk alone. Distinctive name; only the exact
+# root-level entry is treated as metadata, never a nested user file.
+_META_NAME = ".daemon-checkpoint.json"
+_ROOT_META_NAMES = {"created.json", _META_NAME}
 
 
 @dataclass
@@ -56,8 +63,9 @@ class CheckpointManager:
         self.root = project_dir(self.workspace) / "checkpoints"
         self.keep = keep
         # Event-kernel run id (v0.9.0 Phase 1): the session id of the
-        # run creating checkpoints. None outside a run - then
-        # creation is audit-logged only, as before. Set by the
+        # run creating checkpoints. None outside a run - then no
+        # event is emitted, but the on-disk meta sidecar still makes
+        # the checkpoint discoverable by `daemon undo`. Set by the
         # runtime at run() start.
         self.run_id = run_id
 
@@ -102,6 +110,20 @@ class CheckpointManager:
             raise CheckpointError(f"Checkpoint failed: {exc}") from exc
         if not saved and not created_rels:
             raise CheckpointError("Nothing to checkpoint (no existing files).")
+        # Disk index sidecar (best effort): lets undo discover this
+        # checkpoint even when no run_id meant no event was emitted.
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            (target / _META_NAME).write_text(json.dumps({
+                "checkpoint_id": checkpoint_id,
+                "files": saved,
+                "created_files": sorted(set(created_rels)),
+                "reason": reason,
+                "workspace": str(self.workspace),
+                "created_at": datetime.now(UTC).isoformat(),
+            }), "utf-8")
+        except OSError as exc:
+            _logger.debug("checkpoint meta write failed: %s", exc)
         self._prune()
         audit("checkpoint-created", id=checkpoint_id, files=len(saved))
         emit_event(self.run_id, "checkpoint.created", {
@@ -135,7 +157,8 @@ class CheckpointManager:
                 continue
             files = [str(path.relative_to(entry))
                      for path in entry.rglob("*")
-                     if path.is_file() and path.name != "created.json"]
+                     if path.is_file()
+                     and str(path.relative_to(entry)) not in _ROOT_META_NAMES]
             checkpoints.append(Checkpoint(
                 id=entry.name, created=entry.stat().st_mtime, files=files,
                 reason="", created_files=self._created_files(entry)))
@@ -145,61 +168,116 @@ class CheckpointManager:
         checkpoints = self.list()
         return checkpoints[0] if checkpoints else None
 
-    def list_from_events(self) -> list[dict[str, Any]]:
-        """Undoable checkpoints for this workspace, newest first —
-        indexed by the kernel's checkpoint.created events (§2.5).
+    def _disk_index(self) -> list[dict[str, Any]]:
+        """Checkpoints discoverable from the snapshot store alone.
 
-        The events are the index; the snapshots on disk are the byte
-        storage. Events recorded before the workspace field existed
-        (pre-§2.5) carry no workspace and are not listed.
+        Covers checkpoints created outside a full daemon run
+        (CheckpointManager with run_id=None): emit_event drops those,
+        so they have no event-log entry. The meta sidecar supplies
+        reason/files when present; older snapshots without one are
+        still listed from their file tree.
+        """
+        found: list[dict[str, Any]] = []
+        if not self.root.exists():
+            return found
+        for entry in self.root.iterdir():
+            if not entry.is_dir():
+                continue
+            meta: dict[str, Any] = {}
+            meta_path = entry / _META_NAME
+            if meta_path.exists():
+                try:
+                    meta = json.loads(meta_path.read_text("utf-8"))
+                except (OSError, ValueError):
+                    meta = {}
+            # A sidecar naming another workspace is not ours to undo.
+            if meta.get("workspace") not in (None, str(self.workspace)):
+                continue
+            files = meta.get("files")
+            if not isinstance(files, list):
+                files = [str(path.relative_to(entry))
+                         for path in entry.rglob("*")
+                         if path.is_file()
+                         and str(path.relative_to(entry))
+                         not in _ROOT_META_NAMES]
+            created_at = meta.get("created_at") or datetime.fromtimestamp(
+                entry.stat().st_mtime, UTC).isoformat()
+            found.append({
+                "checkpoint_id": entry.name,
+                "files": list(files),
+                "created_files": list(meta.get("created_files")
+                                      or self._created_files(entry)),
+                "reason": str(meta.get("reason", "")),
+                "created_at": str(created_at),
+                "event_id": None,
+                "run_id": None,
+                "source": "disk",
+            })
+        return found
+
+    def list_undoable(self) -> list[dict[str, Any]]:
+        """Undoable checkpoints for this workspace, newest first.
+
+        Primary index: the kernel's checkpoint.created events (§2.5).
+        Fallback/merge: the on-disk snapshot store, so checkpoints
+        created outside a full run are undoable too. Event entries
+        win on duplicate ids (they carry run/event provenance).
         """
         from .events import EventStore
 
         workspace = str(self.workspace)
-        indexed: list[dict[str, Any]] = []
+        by_id: dict[str, dict[str, Any]] = {}
+        for item in self._disk_index():
+            by_id[item["checkpoint_id"]] = item
         for event in EventStore().read_by_type("checkpoint.created"):
             payload = event.payload
             if payload.get("workspace") != workspace:
                 continue
-            indexed.append({
-                "checkpoint_id": payload.get("checkpoint_id", ""),
+            checkpoint_id = payload.get("checkpoint_id", "")
+            if not checkpoint_id:
+                continue
+            by_id[checkpoint_id] = {
+                "checkpoint_id": checkpoint_id,
                 "files": list(payload.get("files") or []),
                 "created_files": list(payload.get("created_files") or []),
                 "reason": str(payload.get("reason", "")),
                 "created_at": event.created_at,
                 "event_id": event.id,
                 "run_id": event.run_id,
-            })
-        indexed.sort(key=lambda item: (item["created_at"], item["event_id"]),
-                     reverse=True)
+                "source": "event",
+            }
+        indexed = list(by_id.values())
+        indexed.sort(
+            key=lambda item: (item["created_at"], item["checkpoint_id"]),
+            reverse=True)
         return indexed
 
+    def list_from_events(self) -> list[dict[str, Any]]:
+        """Back-compat alias: undoable checkpoints (events + disk)."""
+        return self.list_undoable()
+
     def resolve_undo(self, checkpoint_id: str | None) -> str:
-        """Resolve an undo target through the event index: None means
-        the latest checkpoint; an id must have a checkpoint.created
-        event for this workspace, and its snapshot must still exist
-        on disk. A snapshot without an event is not undoable through
-        this path — the kernel is the index."""
-        indexed = self.list_from_events()
+        """Resolve an undo target: None means the latest checkpoint;
+        an id must be undoable for this workspace (event-indexed or
+        present in the on-disk snapshot store) and its snapshot must
+        still exist on disk."""
+        indexed = self.list_undoable()
         if checkpoint_id is None:
             if not indexed:
                 raise CheckpointError(
-                    "No checkpoints recorded in the event log for this "
-                    "workspace yet (checkpoints appear here once a run "
-                    "creates them).")
+                    "No checkpoints recorded for this workspace yet.")
             target = indexed[0]["checkpoint_id"]
         else:
             if checkpoint_id not in {item["checkpoint_id"]
                                      for item in indexed}:
                 raise CheckpointError(
-                    f"No checkpoint '{checkpoint_id}' in the event log "
-                    f"for this workspace (see `daemon undo --list`).")
+                    f"No checkpoint '{checkpoint_id}' for this "
+                    f"workspace (see `daemon undo --list`).")
             target = checkpoint_id
         if not self._dir(target).exists():
             raise CheckpointError(
-                f"Checkpoint '{target}' is in the event log but its "
-                f"snapshot is gone from disk (pruned) — it cannot be "
-                f"restored.")
+                f"Checkpoint '{target}' is indexed but its snapshot "
+                f"is gone from disk (pruned) — it cannot be restored.")
         return target
 
     def _resolve(self, checkpoint_id: str) -> Path:
@@ -228,9 +306,11 @@ class CheckpointManager:
         directory = self._resolve(checkpoint_id)
         restored = 0
         for snapshot in directory.rglob("*"):
-            if not snapshot.is_file() or snapshot.name == "created.json":
+            if not snapshot.is_file():
                 continue
             rel = snapshot.relative_to(directory)
+            if str(rel) in _ROOT_META_NAMES:
+                continue
             destination = self.workspace / rel
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(snapshot, destination)
@@ -270,9 +350,11 @@ class CheckpointManager:
         directory = self._resolve(checkpoint_id)
         diffs: list[tuple[str, str]] = []
         for snapshot in sorted(directory.rglob("*")):
-            if not snapshot.is_file() or snapshot.name == "created.json":
+            if not snapshot.is_file():
                 continue
             rel = str(snapshot.relative_to(directory))
+            if rel in _ROOT_META_NAMES:
+                continue
             current = self.workspace / rel
             old = snapshot.read_text("utf-8", errors="replace")
             new = (current.read_text("utf-8", errors="replace")

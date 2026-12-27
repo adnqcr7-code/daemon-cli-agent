@@ -35,8 +35,11 @@ def _sanitize_no_proxy(value: str) -> str:
     return ",".join(entries)
 
 
-def async_client(**kwargs: Any) -> httpx.AsyncClient:
-    """Build an ``httpx.AsyncClient`` immune to bracketed-IPv6 NO_PROXY."""
+from contextlib import contextmanager
+
+
+@contextmanager
+def _clean_no_proxy():
     saved: dict[str, str | None] = {}
     for key in ("NO_PROXY", "no_proxy"):
         original = os.environ.get(key)
@@ -44,10 +47,22 @@ def async_client(**kwargs: Any) -> httpx.AsyncClient:
             saved[key] = original
             os.environ[key] = _sanitize_no_proxy(original)
     try:
-        return httpx.AsyncClient(**kwargs)
+        yield
     finally:
         for key, original in saved.items():
             if original is None:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = original
+
+
+def async_client(**kwargs: Any) -> httpx.AsyncClient:
+    """Build an ``httpx.AsyncClient`` immune to bracketed-IPv6 NO_PROXY."""
+    with _clean_no_proxy():
+        return httpx.AsyncClient(**kwargs)
+
+
+def sync_client(**kwargs) -> httpx.Client:
+    """httpx.Client that survives bracketed-IPv6 NO_PROXY entries."""
+    with _clean_no_proxy():
+        return httpx.Client(**kwargs)

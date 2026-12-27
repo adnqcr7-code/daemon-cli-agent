@@ -1,0 +1,139 @@
+// Fork studio — emotion group, human-feel pass.
+// Drop-in replacements for these AN entries in assets/fork-studio.html.
+// Helpers in scope: S(t,k)=sin, r=round, A=abs, at(t,a,b), R, glyph, grip.
+// Principles: thought before action, anticipation, overshoot, decaying
+// secondary motion, holds with micro-motion, asymmetry (hands/feet/tail
+// never move in perfect sync — sync reads as robot, offset reads as alive).
+
+['Success',36,12,t=>{
+  // 1) Disbelief: he does not celebrate yet. He checks. Twice.
+  if(t<.22){const blink=at(t,.09,.13)||at(t,.17,.20);
+    return{sq:r(S(t,2)*.5),eye:blink?'closed':t<.09?'open':'wide',
+      look:[t<.09?2:3,t<.09?1:0],lean:1,mouth:t>.13?2:0,
+      hl:[0,1],hr:[0,2],droop:t<.09?1:0}}
+  // 2) It sinks in -> crouch anticipation, tail loads like a spring.
+  if(t<.36){const u=(t-.22)/.14;
+    return{sq:-r(u*5),eye:'sq',lean:r(u*2),mouth:3,
+      hl:[0,r(u*4)],hr:[1,r(u*3)],fl:[-1,0],fr:[1,0],
+      droop:r(u*2),tail:[r(u*4),r(u*10)]}}
+  // 3) Jump: fast launch, hang at apex, gravity wins on the way down.
+  if(t<.62){const u=(t-.36)/.26,arc=Math.sin(u*Math.PI);
+    return{y:r(Math.pow(arc,.8)*12),x:r(u*2),sq:u<.25?3:u>.8?-2:1,
+      eye:'happy',mouth:4,perk:1,lean:r((.5-u)*3),
+      hl:[-1,-8+r(u*3)],hr:[1,-6-r(u*2)],           // arms up, uneven
+      fl:[-1,r(arc*3)],fr:[2,r(arc*2)],tail:[0,-4]}} // tail trails up late
+  // 4) Land with weight: deep squash, one stumble step to catch himself.
+  if(t<.80){const u=(t-.62)/.18;
+    return{x:2,sq:u<.35?-4:u<.65?-2:1,eye:u<.3?'closed':'happy',
+      lean:u<.5?3:1,mouth:3,hl:[-2,2],hr:[2,-2],
+      fl:[u<.5?-3:-1,0],fr:[u<.5?3:1,u<.5?0:1],tail:[3,8]}}
+  // 5) Proud settle: chest out, hands on hips, smug. Tail celebrates LAST.
+  const u=(t-.80)/.20;
+  return{x:2,sq:2-r(u*2)+r(S(t,3)*.5),eye:u<.25?'happy':'smug',
+    look:[0,-1],lean:-1,mouth:3,perk:1,
+    hl:[-2,3],hr:[2,3],fl:[-2,0],fr:[2,0],
+    tail:[r(S(t,6)*3),-2-r(A(S(t,6))*4)]}},           // tail wag starts late
+ (t,o)=>{
+  // Sparkles only burst once he lands — confetti respects physics too.
+  if(t>.60)for(let i=0;i<12;i++){const a=i*.52+.4,d=8+(t-.60)*55;
+    const x=29+Math.cos(a)*d,y=30+Math.sin(a)*d*.55+d*d/90;
+    if(y<45){px(x,y,[8,10,12,6][i%4]);px(x+1,y,[8,10,12,6][i%4])}}
+  if(at(t,.13,.22))glyph('!',46,14,8)}],              // tiny "wait, really?"
+
+['Error',36,12,(t,i)=>{
+  // 1) Flinch: whole body recoils before his brain catches up.
+  if(t<.12)return{x:-3,sq:3,eye:'wide',lean:-3,perk:1,mouth:2,
+    hl:[-2,-5],hr:[2,-7],fl:[-2,1],fr:[1,0],tail:[0,-5]}
+  // 2) Freeze. X eyes. Only micro-tremble — shock is stillness.
+  if(t<.34)return{x:-2+(i%2?1:0),sq:1,eye:'x',lean:-1,
+    hl:[-2,-3],hr:[2,-4],droop:1,tail:[1,6]}
+  // 3) Head shake, decaying like a real "no no no".
+  if(t<.58){const u=(t-.34)/.24,amp=(1-u)*3;
+    return{x:-1,sq:-2,eye:'x',lean:r(S(t,10)*amp),mouth:2,
+      hl:[0,3],hr:[0,3],droop:3,tail:[2,12]}}
+  // 4) Embarrassed: droop, look away, fidget. He knows it was him.
+  if(t<.84){const u=(t-.58)/.26;
+    return{x:-1,sq:-3+r(S(t,2)*.5),eye:'half',look:[-3,1],lean:-2,
+      mouth:2,droop:4,hl:[1,4+(i%4<2?0:1)],hr:[-1,4+(i%4<2?1:0)],
+      fl:[-1,0],fr:[1,i%8<4?1:0],tail:[1,17]}}
+  // 5) Recovery breath: inhale, blink it off, back to work.
+  const u=(t-.84)/.16;
+  return{x:r(-1+u),sq:r(S(u/2)*2)-1,eye:u<.4?'closed':'open',
+    look:[0,0],lean:0,mouth:0,droop:r((1-u)*3),
+    hl:[0,1],hr:[0,1],tail:[0,r((1-u)*10)]}},
+ (t,o,i)=>{
+  if(t<.45){glyph('!',48,8,9);if(t>.08)glyph('!',52,9,9)}
+  if(at(t,.58,.84)&&i%6<3){px(o.cx-14,o.top+6+(i%3),12);px(o.cx+13,o.top+8,12)}}], // sweat
+
+['Sleeping',48,6,t=>{
+  // Irregular breathing: two sines beating = never metronome-perfect.
+  const breath=S(t)*1.2+S(t,2.7)*.6;
+  const snore=at(t,.36,.50),dream=at(t,.68,.84),shift=at(t,.86,.97);
+  return{
+    x:shift?r(S((t-.86)/.22)*2):0,                    // rolls over once
+    sq:-3+r(breath)+(snore?-1:0),
+    eye:dream?'happy':'closed',
+    mouth:snore?3:dream?3:0,
+    lean:shift?2:r(S(t)*1),
+    droop:3,perk:at(t,.60,.64)?1:0,                   // horn twitch mid-dream
+    hl:[1,3],hr:[-1,3+(snore?1:0)],
+    fl:[-1,0],fr:[1,0],
+    tail:[1,18-r(A(S(t)))] }},                        // tail rests, breathes
+ (t,o)=>{
+  for(let i=0;i<3;i++){const u=(t+i/3)%1;
+    glyph('Z',42+u*14+r(S(u,2)*2),24-u*20,i%2?4:6)}
+  if(at(t,.68,.84))glyph('*',16,12,10)}],              // dream sparkle
+
+['Waking up',40,10,(t,i)=>{
+  // 1) Stir: something disturbed him. He resents it.
+  if(t<.18)return{x:r(S(t,3)*1.5),sq:-3,eye:'closed',lean:r(S(t,2)*2),
+    droop:3,tail:[0,16],hl:[1,3],hr:[-1,3]}
+  // 2) Grumpy half-eyes. Judging the morning. Judging you.
+  if(t<.36)return{sq:-2,eye:'half',look:[t<.27?-2:2,1],lean:-1,
+    mouth:2,droop:3,hl:[0,3],hr:[0,2],tail:[1,14]}
+  // 3) The big stretch, with tremble at full extension.
+  if(t<.60){const u=(t-.36)/.24,e=Math.sin(Math.min(1,u*1.15)*Math.PI/2);
+    return{sq:r(e*5),y:r(e*1),eye:'sq',mouth:4,perk:u>.5?1:0,
+      lean:r(S(t,16)*e),                              // tremble
+      hl:[-2,-r(e*9)],hr:[2,-r(e*8)],                 // arms up, one lazier
+      fl:[-2,0],fr:[2,0],tail:[0,r(12-e*16)]}}
+  // 4) Yawn: lean back, mouth wide, eyes squeeze shut.
+  if(t<.74){const u=(t-.60)/.14;
+    return{sq:r(3-u*4),eye:'closed',lean:-2,mouth:5,
+      hl:[-1,-4+r(u*6)],hr:[3,2],droop:1,tail:[1,8]}}
+  // 5) Shake it off, decaying.
+  if(t<.88){const u=(t-.74)/.14;
+    return{x:r(S(t,14)*(1-u)*2),sq:-1,eye:'closed',
+      lean:r(S(t,14)*(1-u)*3),hl:[0,1],hr:[0,1],tail:[r(S(t,7)*3),4]}}
+  // 6) Alert. Blink. Ready. (Almost — one last sleepy blink.)
+  return{sq:1,eye:at(t,.93,.96)?'closed':t<.93?'wide':'happy',
+    perk:1,mouth:3,hl:[0,0],hr:[0,0],tail:[0,-2]}}],
+
+['Permission',40,8,(t,i)=>{
+  // 1) Hopeful lean-in, pleading eyes up at you, sign held high.
+  if(t<.34)return{sq:r(S(t,2)*.7),eye:'wide',look:[1,-1],lean:2,
+    mouth:2,perk:1,hr:false,hl:[0,r(S(t,2))],
+    fl:[0,0],fr:[0,i%8<4?1:0],tail:[0,r(S(t,3)*3)]}
+  // 2) Impatience: foot tap speeds up, lean grows, eyes narrow a touch.
+  if(t<.62){const u=(t-.34)/.28,tap=Math.sin(t*(14+u*22)*Math.PI)>0;
+    return{sq:r(S(t,3)*.6),eye:u>.6?'half':'wide',look:[1,-1],
+      lean:2+r(u*1.5),mouth:2,hr:false,hl:[0,1],
+      fl:[0,0],fr:[0,tap?2:0],droop:r(u*2),tail:[1,r(S(t,5)*4)]}}
+  // 3) The sigh. Full-body deflate. Nobody loves him.
+  if(t<.80){const u=(t-.62)/.18;
+    return{sq:-r(Math.sin(u*Math.PI)*3),eye:'half',look:[0,1],
+      lean:1,mouth:3,droop:3,hr:false,hl:[0,3],
+      fl:[0,0],fr:[0,0],tail:[1,14]}}
+  // 4) Noticed! Perk, happy, tail goes first (it always betrays him).
+  const u=(t-.80)/.20;
+  return{sq:r(Math.sin(u*Math.PI)*2),y:u<.4?r(Math.sin(u/.4*Math.PI)*3):0,
+    eye:'happy',look:[1,-1],lean:2,mouth:4,perk:1,hr:false,
+    hl:[0,-3],fl:[0,1],fr:[0,0],tail:[r(S(t,8)*3),-4]}},
+ (t,o,i)=>{
+  const b=r(S(t,2)),hope=t<.62,sigh=at(t,.62,.80);
+  R(47,19+b+(sigh?2:0),2,14,11);                       // sign pole sags on sigh
+  R(41,8+b+(sigh?2:0),15,11,7);
+  glyph('?',47,11+b+(sigh?2:0),1);
+  R(i%12<6?43:50,15+b+(sigh?2:0),4,2,i%12<6?8:9);     // yes/no lights
+  if(t>=.80)glyph('+',52,6+b,8);                       // noticed sparkle
+  grip(o,1,46,30+b+(sigh?2:0))}],

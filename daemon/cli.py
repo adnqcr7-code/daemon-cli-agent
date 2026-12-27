@@ -1348,6 +1348,60 @@ def tools_cmd() -> None:
     _echo("MCP server tools appear here after 'daemon mcp enable'.")
 
 
+@main.command("mascot")
+@click.option("--preview", "preview", is_flag=True,
+              help="Preview Fork animations in the terminal.")
+@click.option("--name", "name", default=None,
+              help="Preview one animation by name.")
+@click.option("--speed", "speed", default=1.0, type=float,
+              help="Playback speed multiplier.")
+@click.option("--agents", "agents", default=0, type=int,
+              help="Simulate N sub-agent Fork clones.")
+def mascot_cmd(preview: bool, name: str | None, speed: float,
+               agents: int) -> None:
+    """Fork, the DAEMON mascot: animation playground."""
+    from .ui.fork_playground import run_preview
+    from .ui.fork_studio import studio_names
+
+    if not preview and not name and not agents:
+        click.echo("Fork animations: " + ", ".join(studio_names()))
+        click.echo("Preview: daemon mascot --preview [--name success] "
+                   "[--speed 1.5] [--agents 4]")
+        return
+    raise SystemExit(run_preview(name, speed=speed, agents=agents))
+
+
+@main.command("tokens")
+@click.argument("text", required=False)
+@click.option("-m", "--model", required=True, help="Model id.")
+@click.option("--provider", default=None,
+              help="Provider override (openai/anthropic/google/xai/"
+                   "cohere/moonshot/bedrock).")
+@click.option("--file", "file", default=None,
+              help="Count tokens in this file instead of TEXT.")
+def tokens_cmd(text: str | None, model: str, provider: str | None,
+               file: str | None) -> None:
+    """Exact input-token count via the provider's official API.
+
+    Falls back to DAEMON's chars/4 estimate (labelled) when no
+    official endpoint/key is available.
+    """
+    from .agent.context import estimate_tokens
+    from .tokcount import TokenCountError, count_tokens
+
+    content = Path(file).read_text() if file else (text or "")
+    if not content:
+        raise click.ClickException("Give TEXT or --file.")
+    try:
+        exact = asyncio.run(count_tokens(model, content,
+                                         provider=provider))
+    except TokenCountError as exc:
+        click.echo(f"~{estimate_tokens(content)} tokens "
+                   f"(estimate; exact unavailable: {exc})")
+        return
+    click.echo(f"{exact} tokens (exact, {model})")
+
+
 @main.command("agents")
 def agents_cmd() -> None:
     """List specialized subagents."""
@@ -1577,7 +1631,7 @@ def selftest(as_json: bool) -> None:
 @main.command()
 @click.argument("checkpoint_id", required=False)
 @click.option("--list", "list_only", is_flag=True,
-              help="List undoable checkpoints (from the event log)")
+              help="List undoable checkpoints (event log + on-disk store)")
 @click.option("--yes", "assume_yes", is_flag=True,
               help="Restore without asking")
 @_workspace_option
@@ -1585,9 +1639,9 @@ def undo(checkpoint_id: str | None, list_only: bool, assume_yes: bool,
          workspace: Path | None) -> None:
     """Revert the last checkpoint, or a specific one.
 
-    Undo resolves through the kernel: the checkpoint.created events
-    are the index (see `daemon undo --list`), and the snapshots on
-    disk are the byte storage. Restoring does not create a new
+    Undo resolves through the checkpoint.created events merged with
+    the on-disk snapshot store, so checkpoints created outside a full
+    run are undoable too (see `daemon undo --list`). Restoring does not create a new
     checkpoint, so there is no undo-of-undo — to go further back,
     run `daemon undo <earlier-id>`.
     """
@@ -1599,8 +1653,7 @@ def undo(checkpoint_id: str | None, list_only: bool, assume_yes: bool,
     if list_only:
         indexed = manager.list_from_events()
         if not indexed:
-            _echo("No checkpoints recorded in the event log for this "
-                  "workspace yet.")
+            _echo("No checkpoints recorded for this workspace yet.")
             return
         for item in indexed:
             files = ", ".join(item["files"][:4])

@@ -1,5 +1,7 @@
 # Daemon
 
+<p align="center"><img src="assets/daemon-mascot.jpg" width="220" alt="DAEMON mascot"></p>
+
 [![M8ven Score](https://m8ven.ai/badge/mcp/adnqcr7-code-daemon-cli-agent-1x875n?v=2150a3625d7b0fd5ae6d622c21735f50)](https://m8ven.ai/mcp/adnqcr7-code-daemon-cli-agent-1x875n?s=readme)
 
 **An open-source, provider-agnostic AI engineering agent for your terminal.**
@@ -10,30 +12,9 @@ commands and tests, verifies its changes, and reports honestly — with a
 permission system, checkpoints and secret hygiene built in from the first
 line of code.
 
-```
-$ daemon auth add
-Paste your API key: **********
-Analyzing credentials...
-Provider identified: Anthropic (starts with the registered 'Anthropic' key prefix)
-Verifying credentials against Anthropic ...
-Found 12 accessible models.
-Authentication successful. Profile: anthropic
-```
+![DAEMON fixing a real task in the terminal](assets/daemon-demo.gif)
 
-```
-$ daemon
-DAEMON
-the engineering agent
-model   claude-sonnet-4-5
-provider anthropic
-› fix the failing test in this repo
-▸ read_file  path='test_bug.py'
-▸ edit_file  path='bug.py'
-▸ run_tests
-◆ 1,204 in / 356 out · $0.0091 · session $0.0244
-Fixed add() in bug.py (was subtracting). Verified: 1 passed.
-changed: bug.py
-```
+Real recording: banner, thinking spinner, tool calls, diff, run, verified.
 
 ---
 
@@ -50,6 +31,21 @@ changed: bug.py
 | **Design references** | `daemon build from <design-url>` reads a documented BITON study (palette, type, spacing, components, flow) and builds to that spec. |
 | **Terminal-native** | No web UI, no Electron. Four themes, `NO_COLOR` support, non-interactive mode for scripting and CI. |
 
+## Eval results
+
+`daemon eval` on real bug-fix tasks (fixture tests fail before, pass
+after the intended fix). Free models, $0:
+
+| Model | Tasks | Tests pass | Strict pass | Time |
+|---|---|---|---|---|
+| Kilo `solar-mini-4-5-free` | 5 | **5/5** | 3/5 | 8–240s/task |
+| OpenRouter `openrouter/free` | 10 | quota exhausted mid-suite (50 free req/day) | — | — |
+
+Strict pass also requires the exact expected code string and a clean
+agent exit; the 2 strict misses were a correct alternative
+implementation and an agent that fixed the bug then looped.
+Reproduce: `daemon eval --target kilo=upstage/solar-mini-4-5-free`.
+
 ## Quick start
 
 Install Daemon, connect a model provider, then run it from the repository you
@@ -58,24 +54,16 @@ exact command to use; you do not need to edit TOML by hand.
 
 ### Install the latest release
 
-> **PyPI publishing is pending** — `daemon-agent` is not on PyPI yet;
-> trusted-publisher setup is the last step. Until it lands, install the
-> wheel attached to the GitHub Release.
-
-With Python 3.11 or newer, install the v1.0.0 wheel from
-[GitHub Releases](https://github.com/adnqcr7-code/daemon-cli-agent/releases/tag/v1.0.0):
-
 ```bash
-pipx install "https://github.com/adnqcr7-code/daemon-cli-agent/releases/download/v1.0.0/daemon_agent-1.0.0-py3-none-any.whl"
-# or: python -m pip install "https://github.com/adnqcr7-code/daemon-cli-agent/releases/download/v1.0.0/daemon_agent-1.0.0-py3-none-any.whl"
-
-daemon auth add
-cd /path/to/your-project
+pipx install "daemon-agent[keyring,crypto,repl] @ git+https://github.com/adnqcr7-code/daemon-cli-agent"
+daemon auth add --provider kilo   # free brain, no key
 daemon
 ```
 
-Once PyPI publishing is enabled, the install becomes one line:
-`pipx install "daemon-agent[keyring,crypto,repl]"`.
+> PyPI publishing is wired (`.github/workflows/publish.yml`, trusted
+> publishing) and pending the one-time PyPI pending-publisher setup.
+> Once live, install becomes `pipx install "daemon-agent[keyring,crypto,repl]"`.
+> Local Ollama / Ollama Cloud setup: [docs/ollama.md](docs/ollama.md).
 
 For source installs and development, use the platform installers below.
 
@@ -95,59 +83,6 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 
 The installer creates `.venv`, installs Daemon with secure credential storage
 and REPL history, and prints the exact command paths.
-
-### Use a local Ollama model
-
-Install and start Ollama, then run:
-
-```powershell
-.\.venv\Scripts\daemon.exe auth add --provider ollama
-.\.venv\Scripts\daemon.exe models list
-.\.venv\Scripts\daemon.exe
-```
-
-Choose the exact model id printed by `models list`, for example
-`gemma4:e4b`. Ollama model ids are exact: `gemma4:e4b` is not the same as
-`gemma4:cloud`. To select one:
-
-```powershell
-.\.venv\Scripts\daemon.exe models set default gemma4:e4b
-.\.venv\Scripts\daemon.exe models set coding gemma4:e4b
-.\.venv\Scripts\daemon.exe run "Inspect this project and fix the failing tests."
-```
-
-For a model that is not installed yet:
-
-```powershell
-ollama pull gemma4:e4b
-```
-
-### Use Ollama Cloud
-
-There are two Ollama cloud paths. If the Ollama desktop app exposes a
-`*-cloud` model in `ollama list`, use the local `ollama` profile:
-
-```powershell
-ollama signin
-.\.venv\Scripts\daemon.exe auth add --provider ollama
-.\.venv\Scripts\daemon.exe models list
-```
-
-For direct access to `https://ollama.com/v1`, create an Ollama API key at
-<https://ollama.com/settings/keys>, set it in the current PowerShell session,
-and use the `ollama-cloud` profile:
-
-```powershell
-$env:OLLAMA_API_KEY = "paste-your-key-here"
-.\.venv\Scripts\daemon.exe auth add --provider ollama-cloud --env OLLAMA_API_KEY
-.\.venv\Scripts\daemon.exe auth models ollama-cloud
-```
-
-`ollama signin` signs the Ollama CLI into the Ollama app; it does not create
-the `OLLAMA_API_KEY` environment variable needed by the direct cloud profile.
-Do not guess a cloud model name. Copy the exact id from `daemon models list`
-or `daemon auth models ollama-cloud` and set it with
-`daemon models set default <id>`.
 
 ### Use another provider
 
@@ -187,61 +122,6 @@ C:\path\to\daemon\.venv\Scripts\daemon.exe run "Fix the failing tests."
 C:\path\to\daemon\.venv\Scripts\daemon.exe plan "Add login validation."
 C:\path\to\daemon\.venv\Scripts\daemon.exe review
 ```
-
-### Change a direct cloud API key
-
-To replace a direct Ollama Cloud API key, create a new key at
-<https://ollama.com/settings/keys>, then run these commands in PowerShell:
-
-```powershell
-$env:OLLAMA_API_KEY = "paste-the-new-key-here"
-.\.venv\Scripts\python.exe -m daemon.cli auth remove ollama-cloud
-.\.venv\Scripts\python.exe -m daemon.cli auth add `
-  --provider ollama-cloud `
-  --env OLLAMA_API_KEY
-.\.venv\Scripts\python.exe -m daemon.cli auth test
-```
-
-For future PowerShell windows, save the new key as a Windows user environment
-variable, then open a new terminal:
-
-```powershell
-[Environment]::SetEnvironmentVariable(
-  "OLLAMA_API_KEY", "paste-the-new-key-here", "User")
-```
-
-Never commit API keys, put them in source files, or paste them into project
-configuration.
-
-### Change the Ollama CLI account
-
-This is separate from Daemon's API-key profile. Run these commands yourself;
-Daemon will not sign in or handle your credentials:
-
-```powershell
-ollama signout
-ollama signin
-ollama run gemma4:cloud
-```
-
-For direct cloud API use, create or revoke keys at
-<https://ollama.com/settings/keys>. For the current setup, use the
-`OLLAMA_API_KEY` steps above.
-
-### Useful checks
-
-```powershell
-.\.venv\Scripts\daemon.exe doctor
-.\.venv\Scripts\daemon.exe auth list
-.\.venv\Scripts\daemon.exe models list
-.\.venv\Scripts\daemon.exe config get default_model
-.\.venv\Scripts\daemon.exe config get models.coding
-```
-
-If `daemon` is not recognized, use the explicit `.venv\Scripts\daemon.exe`
-path shown above. The package entry point is created inside the virtual
-environment; Python module execution is also available as
-`.\.venv\Scripts\python.exe -m daemon.cli`.
 
 ## Commands
 
