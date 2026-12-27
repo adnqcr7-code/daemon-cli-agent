@@ -31,3 +31,18 @@ def test_logo_lines_spell_daemon():
     assert all("█" in line for line in lines)
     assert max(len(line) for line in lines) == 35
     assert max(len(line) for line in _logo_lines(scale=2)) == 70
+
+
+def test_kilo_422_key_limit_is_quota_not_raw_json() -> None:
+    """Kilo surfaces an exhausted upstream free key as HTTP 422
+    "Key limit exceeded (daily limit)" — that is a quota error with a
+    clean rotate message, not a raw JSON dump."""
+    import httpx
+
+    from daemon.providers.base import ProviderAdapter
+
+    response = httpx.Response(
+        422, text='{"error":"Key limit exceeded (daily limit)"}')
+    assert ProviderAdapter._is_quota_error(response)
+    assert not ProviderAdapter._is_quota_error(
+        httpx.Response(422, text='{"error":"bad request"}'))

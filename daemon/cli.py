@@ -19,6 +19,7 @@ import asyncio
 import json
 import os
 import sys
+import warnings
 from pathlib import Path
 
 import click
@@ -30,6 +31,11 @@ from .log import get_logger, setup_logging
 from .security import redact
 
 _logger = get_logger("cli")
+
+# Parsing project files with ast.parse (repomap/codeintel) emits
+# SyntaxWarnings for the *user's* code (e.g. invalid escape sequences);
+# those are not Daemon's warnings and must not splatter over the UI.
+warnings.filterwarnings("ignore", category=SyntaxWarning)
 
 
 # ---------------------------------------------------------------------------
