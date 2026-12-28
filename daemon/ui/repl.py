@@ -300,34 +300,18 @@ class Repl:
             except Exception:  # noqa: BLE001 - hooks never break the REPL
                 pass
 
-    # Steering: lines typed while a turn runs are queued for next.
+    # Steering queue: DISABLED. The old reader thread blocked on
+    # sys.stdin.readline() during a turn and _stop_queue_reader only
+    # set an event, so the thread stayed alive after the turn and
+    # stole the user's next line(s) from prompt_toolkit — the REPL
+    # looked frozen after the first reply. One stdin owner at a time:
+    # prompt_toolkit owns it between turns, nobody reads it during a
+    # turn until the REPL goes async.
     def _start_queue_reader(self) -> None:
-        import sys
-        import threading
-        if not sys.stdin.isatty():
-            return
         self._queued = getattr(self, "_queued", [])
-        self._queue_stop = threading.Event()
-
-        def _reader():
-            while not self._queue_stop.is_set():
-                try:
-                    line = sys.stdin.readline()
-                except (OSError, ValueError):
-                    return
-                if not line:
-                    return
-                if line.strip():
-                    self._queued.append(line.strip())
-
-        self._queue_thread = threading.Thread(
-            target=_reader, name="daemon-steering", daemon=True)
-        self._queue_thread.start()
 
     def _stop_queue_reader(self) -> None:
-        stop = getattr(self, "_queue_stop", None)
-        if stop is not None:
-            stop.set()
+        pass
 
     def _bash_mode(self, command: str) -> None:
         """!command - run shell directly, output shown, not sent to model."""

@@ -148,3 +148,20 @@ def test_mode_switch_mid_session(tmp_path):
     engine.set_mode("default")
     assert engine.check("move_path", args,
                         mutating=True).effect is Effect.ASK
+
+
+def test_steering_reader_never_steals_stdin() -> None:
+    """Regression: the steering reader thread blocked on stdin after a
+    turn and ate the user's next message, freezing the REPL after the
+    first reply. It must not spawn a stdin reader at all."""
+    import threading
+
+    from daemon.ui.repl import Repl
+
+    repl = Repl.__new__(Repl)
+    before = {t.name for t in threading.enumerate()}
+    repl._start_queue_reader()
+    repl._stop_queue_reader()
+    after = {t.name for t in threading.enumerate()}
+    assert "daemon-steering" not in (after - before)
+    assert repl._queued == []
