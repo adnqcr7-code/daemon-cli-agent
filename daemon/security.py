@@ -194,6 +194,9 @@ _SAFE_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(?i)^(javac|java -version|mvn -q|gradle)\b"),
     re.compile(r"(?i)^(ruff|black --check|isort --check|mypy|pylint|flake8|eslint|tsc|prettier --check)\b"),
     re.compile(r"(?i)^(echo|pwd|date|true|false)\b"),
+    # Read-only HTTP fetch: curl GET with no body/upload/output-file/
+    # config flags. Pipes to a shell are caught by _ASK_PATTERNS first.
+    re.compile(r"(?i)^curl\b(?![^\n]*(\s-(d|F|K|o|O|T)\b|\s--(data|form|config|output|upload-file)\b|\s-X\s*(POST|PUT|PATCH|DELETE)\b))"),
 ]
 
 

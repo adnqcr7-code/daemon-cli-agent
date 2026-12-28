@@ -276,6 +276,9 @@ class ProviderAdapter(ABC):
         elif response.status_code in (401, 403):
             hint = "Check the API key for this provider (daemon auth test)."
         elif response.status_code == 429:
+            message = (f"{self.display_name} rate-limited this model "
+                       "(shared free pool). Retry shortly or rotate "
+                       "free models (daemon models list).")
             hint = "Rate limited; retry shortly or rotate free models."
         return ProviderError(
             message or f"{self.display_name} HTTP {response.status_code}: "

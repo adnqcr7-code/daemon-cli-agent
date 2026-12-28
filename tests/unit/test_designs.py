@@ -4,7 +4,8 @@ import asyncio
 
 import pytest
 
-from daemon.designs import BitonClient, Design, DesignError, extract_catalogue, render_brief
+from daemon.designs import (BitonClient, Design, DesignError, _normalize,
+                            extract_catalogue, render_brief)
 from daemon.tools import ToolContext, ToolRegistry
 from daemon.tools.design import register_design_tools
 
@@ -37,9 +38,13 @@ def _client(monkeypatch, *, html: str = HTML, ttl_s: int = 3600,
     async def fake_fetch(self):
         if calls is not None:
             calls.append(1)
-        return html
+        return [_normalize(entry) for entry in extract_catalogue(html)]
 
-    monkeypatch.setattr(BitonClient, "_fetch_html", fake_fetch)
+    async def fake_json(self, params):
+        raise DesignError("offline in tests")
+
+    monkeypatch.setattr(BitonClient, "_fetch_entries", fake_fetch)
+    monkeypatch.setattr(BitonClient, "_fetch_json", fake_json)
     return BitonClient(ttl_s=ttl_s)
 
 
@@ -134,7 +139,7 @@ def test_brief_documents_the_whole_system(monkeypatch):
     brief = render_brief(asyncio.run(go()))
     for expected in ("#F4F1EA", "28 / 20 / 16 / 13", "Send money",
                      "Balance card", "8pt grid", "Single column",
-                     "https://biton-eta.vercel.app/designs/northwind-bank"):
+                     "https://biton.is-a.dev/northwind-bank"):
         assert expected in brief
     assert "Build rules" in brief
 

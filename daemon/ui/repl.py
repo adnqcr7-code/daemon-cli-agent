@@ -279,7 +279,7 @@ class Repl:
         task = self._loop.create_task(self._run_turn(expanded))
         self._start_queue_reader()
         try:
-            self._loop.run_until_complete(asyncio.shield(task))
+            self._loop.run_until_complete(task)
             self.renderer.fork_merge()
         except KeyboardInterrupt:
             task.cancel()
@@ -804,7 +804,7 @@ class Repl:
 
         task = self._loop.create_task(_go())
         try:
-            self._loop.run_until_complete(asyncio.shield(task))
+            self._loop.run_until_complete(task)
         except KeyboardInterrupt:
             task.cancel()
             self._drain(task)
