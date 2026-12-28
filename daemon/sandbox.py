@@ -168,6 +168,160 @@ def sandbox_status(config=None) -> SandboxStatus:
                                 "namespace isolation")
 
 
+# ---------------------------------------------------------------------------
+# Shell policy (P0-1): fail-closed sandboxing, one central helper.
+#
+# ``resolve_shell_policy`` is the single place that decides whether the
+# shell tool may run. It is consulted by the shared startup path
+# (``context.build_context``), by the shell tool itself, and by
+# ``doctor`` — never re-decided ad hoc at a call site.
+#
+# Rules:
+# * ``--no-shell`` wins over everything: the shell tool is disabled
+#   even when a backend is present.
+# * When ``sandbox.shell`` is NOT requested (the default), the shell
+#   tool runs as before — unsandboxed is the documented default, not
+#   a silent fallback — so this policy changes nothing for it.
+# * When ``sandbox.shell`` IS requested and no backend is available,
+#   the shell tool is DISABLED unless the user explicitly opted in
+#   to unsandboxed execution (``--allow-unsandboxed-shell`` or
+#   ``DAEMON_ALLOW_UNSANDBOXED=1``). The one stderr warning is
+#   printed once per process (see ``emit_shell_policy_warning``);
+#   the refusal itself is an actionable error, never a silent run.
+# * When a backend IS available and sandboxing was requested, the
+#   shell runs sandboxed and no warning is emitted (a filesystem-
+#   only level still gets plan_for's own one-time network warning).
+# ---------------------------------------------------------------------------
+
+# The single stderr line for the fail-closed path (P0-1). Keep the
+# wording stable: tests, the shell-tool refusal and doctor all
+# point at the same two opt-ins.
+UNSANDBOXED_WARNING = (
+    "WARNING: sandboxing unavailable — shell execution will run "
+    "unsandboxed; pass --allow-unsandboxed-shell or set "
+    "DAEMON_ALLOW_UNSANDBOXED=1 to proceed, or --no-shell to "
+    "disable the shell tool."
+)
+
+_ENV_ALLOW_UNSANDBOXED = "DAEMON_ALLOW_UNSANDBOXED"
+_policy_warned: set[str] = set()
+
+
+@dataclass(frozen=True)
+class ShellPolicy:
+    """Outcome of :func:`resolve_shell_policy`."""
+
+    backend_name: str | None
+    backend_available: bool
+    sandbox_requested: bool
+    sandbox_level: str  # off | unavailable | filesystem | full
+    shell_enabled: bool
+    allow_unsandboxed: bool
+    no_shell: bool
+    reason: str
+    warning: str | None = None
+
+    @property
+    def refusal(self) -> str:
+        """Actionable error for a disabled shell tool."""
+        if self.no_shell:
+            return ("shell tool is disabled (--no-shell): run without "
+                    "--no-shell to enable it.")
+        return (
+            "shell tool is disabled: sandboxing was requested "
+            "(sandbox.shell=true) but no sandbox backend is available "
+            f"on this host ({self.reason}). Refusing to run unsandboxed. "
+            "Pass --allow-unsandboxed-shell or set "
+            "DAEMON_ALLOW_UNSANDBOXED=1 to run unsandboxed, or "
+            "--no-shell to disable the shell tool."
+        )
+
+
+def _env_allows_unsandboxed() -> bool:
+    return os.environ.get(_ENV_ALLOW_UNSANDBOXED, "").strip().lower() in (
+        "1", "true", "yes", "on")
+
+
+def resolve_shell_policy(config=None, *, allow_unsandboxed: bool = False,
+                         no_shell: bool = False) -> ShellPolicy:
+    """Decide whether the shell tool may run for *config*.
+
+    ``allow_unsandboxed`` is the ``--allow-unsandboxed-shell`` flag;
+    ``DAEMON_ALLOW_UNSANDBOXED=1`` (read here, nowhere else) counts
+    as the same explicit opt-in. Detection uses
+    :func:`sandbox_backends.select_backend` (probed, never assumed)
+    together with :func:`sandbox_status`; a backend is available
+    only when selection actually returns one.
+    """
+    sandbox_requested = bool(
+        config.get("sandbox.shell", False)) if config is not None else False
+    status = sandbox_status(config)
+    # Lazy import: sandbox_backends imports this module.
+    from .sandbox_backends import select_backend
+
+    try:
+        backend = select_backend(config)
+    except Exception:  # noqa: BLE001 - a broken backend probe is "none"
+        backend = None
+    backend_name = backend.name if backend is not None else None
+    backend_available = backend is not None and status.level in (
+        "filesystem", "full")
+    opted_in = bool(allow_unsandboxed) or _env_allows_unsandboxed()
+    if no_shell:
+        return ShellPolicy(
+            backend_name=backend_name,
+            backend_available=backend_available,
+            sandbox_requested=sandbox_requested,
+            sandbox_level=status.level,
+            shell_enabled=False, allow_unsandboxed=opted_in,
+            no_shell=True,
+            reason="shell tool disabled via --no-shell")
+    if not sandbox_requested:
+        return ShellPolicy(
+            backend_name=backend_name,
+            backend_available=backend_available,
+            sandbox_requested=False,
+            sandbox_level=status.level,
+            shell_enabled=True, allow_unsandboxed=opted_in,
+            no_shell=False,
+            reason="sandbox.shell is not enabled; shell runs "
+                   "unsandboxed (documented default)")
+    if backend_available:
+        return ShellPolicy(
+            backend_name=backend_name,
+            backend_available=True,
+            sandbox_requested=True,
+            sandbox_level=status.level,
+            shell_enabled=True, allow_unsandboxed=opted_in,
+            no_shell=False,
+            reason=f"sandboxed via {backend_name} "
+                   f"({status.level} isolation)")
+    if backend is None:
+        reason = "no container CLI or bubblewrap probe passed"
+    else:
+        reason = status.reason or "sandbox backend probe failed"
+    return ShellPolicy(
+        backend_name=None, backend_available=False,
+        sandbox_requested=True, sandbox_level="unavailable",
+        shell_enabled=opted_in, allow_unsandboxed=opted_in,
+        no_shell=False,
+        reason=reason,
+        warning=UNSANDBOXED_WARNING)
+
+
+def emit_shell_policy_warning(policy: ShellPolicy) -> None:
+    """Print the policy warning to stderr, once per process.
+
+    Callers (startup, the shell tool) all go through here so a run
+    prints the line exactly once however many times the policy is
+    resolved. A policy with no warning prints nothing.
+    """
+    if policy.warning is None or policy.warning in _policy_warned:
+        return
+    _policy_warned.add(policy.warning)
+    print(policy.warning, file=sys.stderr, flush=True)
+
+
 # The COMPLETE host surface bound into the sandbox, enumerated.
 # Anything not named here does not exist inside the box. If a future
 # need genuinely requires another bind, it must be added to these

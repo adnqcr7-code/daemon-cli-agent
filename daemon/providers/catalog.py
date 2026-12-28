@@ -194,6 +194,21 @@ PROVIDERS: dict[str, ProviderDescriptor] = {
            env_keys=("OPENROUTER_API_KEY",),
            key_prefixes=(("sk-or-v1-", 97), ("sk-or-", 85)),
            docs_url="https://openrouter.ai/docs"),
+        _p("kilo", "Kilo AI Gateway", "openai", "gateway",
+           "https://ai-gateway.kilo.ai/api/v1",
+           capabilities=_c(tool_calling=True),
+           requires_key=False,
+           keyless_note="free models, no key (200 req/hr per IP)",
+           env_keys=("KILO_API_KEY",),
+           aliases=("kilo-code", "kilocode"),
+           docs_url="https://kilo.ai/docs/gateway/models-and-providers",
+           notes="Free ':free' models work anonymously (verified 2026-12-26, "
+                 "tool calling included); an optional KILO_API_KEY unlocks "
+                 "paid models. Prefer direct free model ids (e.g. "
+                 "upstage/solar-mini-4-5-free) over kilo-auto/free, and "
+                 "rotate models on 429 - upstream free capacity is shared "
+                 "and prompts may be logged/used for training, so never "
+                 "send secrets through free routes."),
         _p("litellm", "LiteLLM Proxy", "openai", "gateway", "http://localhost:4000/v1",
            capabilities=_c(tool_calling=True),
            requires_key=False, keyless_note="local proxy (key optional)",

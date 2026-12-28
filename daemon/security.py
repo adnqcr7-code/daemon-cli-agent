@@ -194,7 +194,22 @@ _SAFE_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(?i)^(javac|java -version|mvn -q|gradle)\b"),
     re.compile(r"(?i)^(ruff|black --check|isort --check|mypy|pylint|flake8|eslint|tsc|prettier --check)\b"),
     re.compile(r"(?i)^(echo|pwd|date|true|false)\b"),
+    # Read-only HTTP fetch: curl GET with no body/upload/output-file/
+    # config flags. Pipes to a shell are caught by _ASK_PATTERNS first.
+    re.compile(r"(?i)^curl\b(?![^\n]*(\s-(d|F|K|o|O|T)\b|\s--(data|form|config|output|upload-file)\b|\s-X\s*(POST|PUT|PATCH|DELETE)\b))"),
 ]
+
+
+# The command classifier's mode, reported plainly by `daemon doctor`
+# (P0-1): static rules only — no model, no learning. Levels are
+# deny / ask / allow / unknown, and unknown is treated as ask
+# (fail closed) by the permission engine.
+CLASSIFIER_MODE = "static-rule (deny/ask/allow/unknown)"
+
+
+def classifier_mode() -> str:
+    """Plain-language description of how shell commands are classified."""
+    return CLASSIFIER_MODE
 
 
 def classify_command(command: str) -> tuple[str, list[str]]:

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import Config
+from ..cost_ledger import CostLedger, ledger_enabled, request_entry, run_outcome_entry
 from ..errors import Interrupted, UsageLimitExceeded
 from ..events import emit as emit_event
 from ..events import message_payload, truncate_content
@@ -44,6 +45,7 @@ from .failure_detector import FailureLoopDetector
 from .optimizer import ContextOptimizer
 from .prompts import build_system_prompt
 from .reflex import ReflexEngine, ReflexStore, ReflexTrajectory
+from .routing import RoutingPolicy
 from .session import Session, redact_safe
 from .tool_selector import ToolSelector
 
@@ -64,6 +66,37 @@ class RunResult:
     # Outcome of the enforced post-turn verification ("" when no files
     # changed or verification is disabled). Never empty when files changed.
     verification: str = ""
+    # Per-phase wall-clock breakdown (seconds, P0-3), measured with
+    # time.perf_counter() around the real phases — never invented:
+    #   setup_s: run/context-build start (see AgentRuntime.setup_started_at)
+    #     until the first provider call begins. Covers context build
+    #     (index/repomap in the system prompt), tool registration,
+    #     MCP attach and subagent init if any happened before it.
+    #   provider_s: cumulative time awaiting model responses, i.e. time
+    #     spent iterating adapter.chat() in _stream_once. (Aux provider
+    #     calls made by the optimizer/compaction go through the adapter
+    #     directly and are NOT counted here; they land in the unaccounted
+    #     gap between the parts and total_s.)
+    #   tool_s: cumulative time executing tools in _execute_calls,
+    #     EXCLUDING checkpoint-creation time (see checkpoint_s) so the
+    #     parts stay disjoint and sum to at most total_s.
+    #   verification_s: time in post-turn _verify_changed_files; 0.0 when
+    #     verification never ran (no files changed, or disabled) — the
+    #     runtime does the verification itself, so this is measured here
+    #     (the evaluator separately measures its own verify command).
+    #   checkpoint_s: cumulative time in CheckpointManager.create, via a
+    #     transparent timing wrapper installed on the manager (runtime
+    #     never creates checkpoints itself; mutating tools do, inside
+    #     _execute_calls — hence the exclusion from tool_s above).
+    #   total_s: wall clock from the setup window's start (context
+    #     build, when setup_started_at is known) to the end of the run;
+    #     == duration_s when no context-build timestamp was supplied
+    #     (direct AgentRuntime construction). It is deliberately NOT
+    #     == duration_s in the CLI path: setup_s covers work done
+    #     before run() starts (build_context), so total_s must span
+    #     that window too, otherwise setup_s alone could exceed
+    #     total_s. duration_s stays the run()-only span.
+    timing: dict[str, float] | None = None
 
 
 class AgentUI:
@@ -121,6 +154,13 @@ class AgentRuntime:
         system_prompt: str | None = None,
         extra_context=None,          # Callable[[], str] appended to the prompt
         env_dir: Path | None = None,
+        # perf_counter() timestamp of the enclosing context build
+        # (DaemonContext.setup_started_at, set by build_context). Lets
+        # setup_s cover context build, not just AgentRuntime.run().
+        # Consumed by the first run() call; later turns (REPL reuse)
+        # measure setup from the turn start instead, so idle time
+        # between turns is never attributed to setup.
+        setup_started_at: float | None = None,
     ) -> None:
         self.adapter = adapter
         self.model = model
@@ -133,6 +173,21 @@ class AgentRuntime:
         self.checkpoints = checkpoints
         self.index = index
         self.role = role
+        self._setup_started_at = setup_started_at
+        # P0-3 timing accumulators (reset per run() call; see run()).
+        # Parts are disjoint by construction: tool_s excludes the
+        # checkpoint time measured via the wrapper below, and the
+        # provider/verification windows never overlap the others.
+        self._timing: dict[str, float] = {
+            "setup_s": 0.0,
+            "provider_s": 0.0,
+            "tool_s": 0.0,
+            "verification_s": 0.0,
+            "checkpoint_s": 0.0,
+        }
+        self._timing_setup_base: float | None = None
+        self._timing_setup_closed = False
+        self._install_checkpoint_timer()
         self._system_prompt_override = system_prompt
         self.extra_context = extra_context  # e.g. TaskTracker.context_block
         self._cumulative_cost = 0.0
@@ -152,6 +207,15 @@ class AgentRuntime:
             self.workspace, config, checkpoints=checkpoints, memory=memory,
             compact_context=self._compact_context_for_tool,
             on_event=self._on_tool_event)
+        # Phase 1: cost ledger + cheap-first routing (opt-in).
+        self._ledger = (CostLedger(self.workspace)
+                        if ledger_enabled(config) else None)
+        self._routing = RoutingPolicy.from_config(config)
+        self._active_model_id = model.model_id
+        self._active_tier = "primary"
+        self._route_escalated = False
+        self._request_counter = 0
+        self._last_provider_latency_s: float | None = None
         session.meta.model = model.model_id
         session.meta.provider = model.provider
         session.meta.workspace = str(self.workspace)
@@ -166,10 +230,20 @@ class AgentRuntime:
         # The env name is the dir name (envs/<name>), or None.
         self.env_dir = Path(env_dir) if env_dir is not None else None
         self.env_name = self.env_dir.name if self.env_dir else None
-        reflex_store = (ReflexStore(self.workspace, env_dir=self.env_dir)
-                        if self.env_dir is not None else None)
-        self.reflex = ReflexEngine(config, workspace=self.workspace,
-                                   store=reflex_store)
+        # P0-3 lazy: the reflex engine is NOT built here. Constructing
+        # it reads .daemon/reflex.json (ReflexStore.load) at
+        # construction time, yet reflex is only ever used once a run
+        # starts (begin_turn -> analyze -> record_tool_result). The
+        # `reflex` property below builds it on first use, so runtimes
+        # that are constructed but never run pay nothing, and the
+        # store read moves out of build_runtime() into the run itself.
+        # Behaviour is identical: the first use is begin_turn() at run
+        # start, before any provider call, so the engine (and its
+        # certified facts) is in place exactly when it used to be.
+        # Env-scoped reflex (§2.4): with an env, the store lives under
+        # the env's state dir; without one, the workspace default.
+        # The env name is the dir name (envs/<name>), or None.
+        self._reflex_engine: ReflexEngine | None = None
         self._reflex_notice: str | None = None
         # Cache discipline (prefix.py): the guard enforces the stable
         # system prefix + append-only history for each run; the frozen
@@ -193,6 +267,18 @@ class AgentRuntime:
         self._verification_passed: bool | None = None
         self._repomap_cache_task: str | None = None
         self._repomap_cache = ""
+        # Option (b) repomap refresh: the cached repomap block is built
+        # once per task and never rebuilt, so files the model creates
+        # mid-run never appear in it. The fix reports them as a short
+        # note on the next request instead of rebuilding the prompt.
+        # _repomap_baseline_files is the index file set at the moment
+        # the cached block was built (None until a block is built);
+        # _repomap_changed_files is what the agent's file tools changed
+        # this run; _repomap_noted_files is what a note already told
+        # the model about this run.
+        self._repomap_baseline_files: set[str] | None = None
+        self._repomap_changed_files: set[str] = set()
+        self._repomap_noted_files: set[str] = set()
 
     @property
     def verification_passed(self) -> bool | None:
@@ -202,12 +288,89 @@ class AgentRuntime:
         on False."""
         return self._verification_passed
 
+    @property
+    def reflex(self) -> ReflexEngine:
+        """The reflex engine, built on first use (P0-3 lazy init).
+
+        Construction reads the reflex store file, so building it in
+        __init__ made every AgentRuntime pay that read even when it
+        never ran. All uses happen inside run() (begin_turn first),
+        so deferring construction changes nothing observable.
+        """
+        if self._reflex_engine is None:
+            store = (
+                ReflexStore(self.workspace, env_dir=self.env_dir)
+                if self.env_dir is not None
+                else None
+            )
+            self._reflex_engine = ReflexEngine(
+                self.config, workspace=self.workspace, store=store)
+        return self._reflex_engine
+
+    @reflex.setter
+    def reflex(self, engine: ReflexEngine) -> None:
+        # Tests/callers may still inject an engine directly.
+        self._reflex_engine = engine
+
+    def _install_checkpoint_timer(self) -> None:
+        """Wrap CheckpointManager.create with a transparent timer (P0-3).
+
+        The runtime never creates checkpoints itself — mutating tools
+        do, inside _execute_calls — so the only way to attribute
+        checkpoint time is to time the manager's create(). The wrapper
+        is installed once per manager (marker attribute) and preserves
+        the call exactly (same args, return, exceptions); it only
+        accumulates elapsed seconds on ``_daemon_ckpt_time_s``. No
+        CheckpointManager code is touched, and managers never handed
+        to a runtime are unaffected.
+        """
+        manager = self.checkpoints
+        if manager is None:
+            return
+        if getattr(manager, "_daemon_timing_wrapped", False):
+            return
+        original_create = manager.create
+
+        async def _timed_create(*args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return await original_create(*args, **kwargs)
+            finally:
+                manager._daemon_ckpt_time_s = getattr(
+                    manager, "_daemon_ckpt_time_s", 0.0
+                ) + (time.perf_counter() - started)
+
+        manager.create = _timed_create  # type: ignore[method-assign]
+        manager._daemon_timing_wrapped = True
+
+    def _checkpoint_elapsed(self) -> float:
+        """Seconds spent in CheckpointManager.create so far (0.0 when
+        the runtime has no checkpoints manager or none were created)."""
+        manager = self.checkpoints
+        if manager is None:
+            return 0.0
+        return float(getattr(manager, "_daemon_ckpt_time_s", 0.0) or 0.0)
+
     # ------------------------------------------------------------------ run
 
     async def run(self, user_text: str) -> RunResult:
         """One user turn -> full tool loop -> final assistant message."""
         result = RunResult()
         started = time.perf_counter()
+        # P0-3: fresh accumulators per turn (a REPL reuses the runtime).
+        # The setup window starts at the enclosing context build on the
+        # runtime's first run (setup_started_at, consumed here) and at
+        # the turn start on later runs — see __init__.
+        self._timing = {
+            "setup_s": 0.0,
+            "provider_s": 0.0,
+            "tool_s": 0.0,
+            "verification_s": 0.0,
+            "checkpoint_s": 0.0,
+        }
+        self._timing_setup_base = self._setup_started_at or started
+        self._setup_started_at = None
+        self._timing_setup_closed = False
         self._active_result = result
         user_message = self.session.add_user(user_text)
         # Crash-safe journal (§4): the meta says "running" on disk
@@ -245,6 +408,11 @@ class AgentRuntime:
         except Exception as exc:  # noqa: BLE001
             _logger.debug("session lock not acquired: %s", exc)
         self._current_task = user_text
+        self._route_escalated = False
+        decision = self._routing.decide(
+            user_text, primary_model=self.model.model_id)
+        self._active_model_id = decision.model_id
+        self._active_tier = decision.tier
         self._tool_prune_reported = False
         # Freeze the system prompt for this run and re-baseline the
         # prefix guard (a REPL reuses the runtime across runs).
@@ -254,6 +422,12 @@ class AgentRuntime:
         self._failed_tool_calls = 0
         self._failure_loops = 0
         self._verification_passed = None
+        # Option (b): a new run starts with no files changed and no
+        # refresh note sent yet. The baseline is NOT reset here — it
+        # belongs to the cached repomap block, which may have been
+        # built by an earlier run (same task text in a REPL reuse).
+        self._repomap_changed_files = set()
+        self._repomap_noted_files = set()
         self.reflex.begin_turn()
         max_turns = self.config.max_turns() if self.config else 40
         repair_attempts = 0
@@ -305,6 +479,7 @@ class AgentRuntime:
                             f"{selection.original_count} (saves ~"
                             f"{selection.tokens_saved} tokens per request).",
                             level="debug")
+                    self._maybe_escalate_route()
                     text, calls, usage, thinking = await self._stream_once()
                     if thinking:
                         # Reasoning traces (DeepSeek reasoning_content,
@@ -316,7 +491,9 @@ class AgentRuntime:
                             provider=self.model.provider,
                             model=self.model.model_id)
                     if usage is not None:
-                        await self._record_usage(usage, result)
+                        await self._record_usage(
+                            usage, result,
+                            latency_s=self._last_provider_latency_s)
                     if calls:
                         # Malformed tool-call repair (Phase 3): validate
                         # -> repair -> retry -> fallback to plan-only.
@@ -379,7 +556,12 @@ class AgentRuntime:
                     await self.ui.notice(
                         f"Step limit reached ({max_turns}); stopping this turn.",
                         level="warn")
+                # P0-3: time the post-turn verification; 0.0 when it
+                # never runs (no files changed, or disabled).
+                _verify_started = time.perf_counter()
                 outcome = await self._verify_changed_files(result)
+                self._timing["verification_s"] += (
+                    time.perf_counter() - _verify_started)
                 if (outcome is None or outcome.passed
                         or repair_attempts <= 0
                         or not outcome.repair_prompt()):
@@ -397,12 +579,39 @@ class AgentRuntime:
             raise Interrupted("Run cancelled.") from None
         finally:
             result.duration_s = time.perf_counter() - started
+            # P0-3: if the run never reached a provider call (error
+            # before the first turn), everything elapsed was pre-provider
+            # setup — attribute it there instead of reporting 0.0.
+            if not self._timing_setup_closed:
+                base = self._timing_setup_base or started
+                self._timing["setup_s"] = time.perf_counter() - base
+                self._timing_setup_closed = True
+            # total_s spans the whole setup window (context build when
+            # known), not just run(): setup_s is measured from that
+            # same start, so the parts stay within total_s.
+            total = time.perf_counter() - (self._timing_setup_base
+                                           or started)
+            result.timing = {
+                "setup_s": round(self._timing["setup_s"], 3),
+                "provider_s": round(self._timing["provider_s"], 3),
+                "tool_s": round(self._timing["tool_s"], 3),
+                "verification_s": round(self._timing["verification_s"], 3),
+                "checkpoint_s": round(self._timing["checkpoint_s"], 3),
+                "total_s": round(total, 3),
+            }
             self._active_result = None
             await self.ui.text_done()
             self.session.meta.status = (
                 "interrupted" if result.interrupted else "complete")
             self.session.save()
             self._save_optimization_report(result)
+            if self._ledger is not None:
+                self._ledger.append(run_outcome_entry(
+                    run_id=self.session.meta.id,
+                    outcome=("interrupted" if result.interrupted
+                             else "completed"),
+                    model=self._active_model_id,
+                    provider=self.model.provider))
             self._event("run.finished", {
                 "interrupted": result.interrupted,
                 "duration_s": round(result.duration_s, 3),
@@ -470,18 +679,31 @@ class AgentRuntime:
         thinking_parts: list[str] = []
         tool_calls: list[ToolCall] | None = None
         usage: Usage | None = None
-        async for event in self.adapter.chat(request):
-            if event.kind == "text":
-                if event.text:
-                    text_parts.append(event.text)
-                    await self.ui.text_delta(event.text)
-                if event.thinking:
-                    thinking_parts.append(event.thinking)
-                    await self.ui.text_delta(event.thinking, thinking=True)
-            elif event.kind == "tool_calls":
-                tool_calls = event.tool_calls
-            elif event.kind == "usage":
-                usage = event.usage
+        # P0-3: setup ends where the first provider call begins.
+        if not self._timing_setup_closed:
+            base = self._timing_setup_base
+            if base is not None:
+                self._timing["setup_s"] = time.perf_counter() - base
+            self._timing_setup_closed = True
+        provider_started = time.perf_counter()
+        try:
+            async for event in self.adapter.chat(request):
+                if event.kind == "text":
+                    if event.text:
+                        text_parts.append(event.text)
+                        await self.ui.text_delta(event.text)
+                    if event.thinking:
+                        thinking_parts.append(event.thinking)
+                        await self.ui.text_delta(event.thinking, thinking=True)
+                elif event.kind == "tool_calls":
+                    tool_calls = event.tool_calls
+                elif event.kind == "usage":
+                    usage = event.usage
+        finally:
+            # Cumulative time awaiting model responses, across turns.
+            elapsed = time.perf_counter() - provider_started
+            self._timing["provider_s"] += elapsed
+            self._last_provider_latency_s = elapsed
         full_text = "".join(text_parts)
         if thinking_parts and not full_text:
             full_text = ""
@@ -516,6 +738,15 @@ class AgentRuntime:
             messages.append(Message.user(
                 "Failure-loop intervention: " + self._failure_nudge))
             self._failure_nudge = None
+        # Option (b) repomap refresh: files the agent changed since
+        # the cached repomap block was built are reported here, as a
+        # short note on the next request only — same request-copy-only
+        # pattern as the failure nudge and the reflex signal. The
+        # system prompt is never touched, so the cached prefix stays
+        # byte-stable. Nothing is added when nothing changed.
+        repomap_note = self._repomap_refresh_note()
+        if repomap_note:
+            messages.append(Message.user(repomap_note))
         usage = self.context_usage_pct()
         if usage is not None:
             messages.append(Message.user(
@@ -539,7 +770,7 @@ class AgentRuntime:
             messages.append(Message.user(signal.note))
             self._reflex_notice = signal.note
         return ChatRequest(
-            model=self.model.model_id,
+            model=self._active_model_id,
             messages=messages,
             tools=self._tool_specs(),
             system=system,
@@ -570,6 +801,24 @@ class AgentRuntime:
 
     async def _execute_calls(self, calls: list[ToolCall],
                              result: RunResult) -> list[ToolResult]:
+        # P0-3: time tool execution, excluding checkpoint creation
+        # (measured separately via the manager wrapper, so the timing
+        # parts stay disjoint). The finally covers the raise paths
+        # (cancellation / usage-limit) too.
+        started = time.perf_counter()
+        ckpt_before = self._checkpoint_elapsed()
+        try:
+            return await self._execute_calls_timed(calls, result)
+        finally:
+            ckpt_delta = max(
+                0.0, self._checkpoint_elapsed() - ckpt_before)
+            self._timing["checkpoint_s"] += ckpt_delta
+            self._timing["tool_s"] += max(
+                0.0, time.perf_counter() - started - ckpt_delta)
+
+    async def _execute_calls_timed(
+            self, calls: list[ToolCall],
+            result: RunResult) -> list[ToolResult]:
         outcomes: dict[str, ToolResult] = {}
         read_only_calls: list[ToolCall] = []
         mutating_calls: list[ToolCall] = []
@@ -634,6 +883,17 @@ class AgentRuntime:
         tool = self.registry.get(call.name)
         summary = _summarize_args(call.arguments)
         await self.ui.tool_start(call.name, summary)
+        # User hooks (Claude-Code style): PreToolUse may block the call.
+        from ..hooks import HookRunner
+        hook_result = await HookRunner(self.config, self.workspace).run(
+            "PreToolUse",
+            {"tool_name": call.name, "tool_input": call.arguments})
+        if hook_result.blocked:
+            message = (f"Blocked by PreToolUse hook: "
+                       f"{hook_result.message or 'no reason given'}")
+            await self.ui.notice(message, level="warn")
+            return ToolResult(tool_call_id=call.id, tool_name=call.name,
+                              content=message, is_error=True)
         decision = self.permissions.check(
             call.name, call.arguments,
             read_only=tool.read_only, mutating=tool.mutating,
@@ -675,6 +935,14 @@ class AgentRuntime:
             "summary": _summarize_args(call.arguments)})
         output = await self.registry.execute(call.name, call.arguments,
                                              self.tool_ctx)
+        from ..hooks import HookRunner as _HookRunner
+        _post = await _HookRunner(self.config, self.workspace).run(
+            "PostToolUse",
+            {"tool_name": call.name, "tool_input": call.arguments,
+             "tool_response": output.content[:2000],
+             "is_error": output.is_error})
+        if _post.additional_context and not output.is_error:
+            output.content += "\n[hook] " + _post.additional_context
         if output.is_error:
             self._failed_tool_calls += 1
         self.tool_selector.record_use(call.name)
@@ -688,12 +956,32 @@ class AgentRuntime:
             path = output.metadata.get("path")
             if path and path not in result.files_changed:
                 result.files_changed.append(str(path))
+            # Option (b): track what changed for the repomap refresh
+            # note. result.files_changed alone is not enough: delete
+            # and move tools return no "path" metadata, so their
+            # paths come from the call arguments instead.
+            for changed in self._repomap_changed_paths(call, output):
+                self._repomap_changed_files.add(changed)
         await self.ui.tool_end(call.name, output)
         return ToolResult(
             tool_call_id=call.id, tool_name=call.name,
             content=self._fence(call.name, output), is_error=output.is_error)
 
     async def _resolve_approval(self, decision):
+        if getattr(self.permissions, "assume_yes", False):
+            # --yes: the user pre-approved ASK decisions for this run.
+            # Without this, non-interactive runs denied every ASK tool
+            # (e.g. trusted MCP tools) despite the explicit flag.
+            decision.effect = Effect.ALLOW
+            audit("permission-assumed-yes", tool=decision.tool,
+                  detail=decision.summary)
+            self._event("permission.decided", {
+                "tool": decision.tool, "effect": decision.effect.value,
+                "target": (decision.files[0] if decision.files else "-"),
+                "reason": decision.reasons[0] if decision.reasons
+                          else "default policy",
+                "key": decision.key, "via": "assume-yes"})
+            return decision
         try:
             approved, remember = await self.ui.approval(decision)
         except Exception:  # noqa: BLE001 - UI failure must fail closed
@@ -851,7 +1139,21 @@ class AgentRuntime:
             _logger.debug("optimization report failed: %s", exc)
 
     def _repomap_block(self) -> str:
-        """Ranked repo map for the current task, cached per task text."""
+        """Ranked repo map for the current task, cached per task text.
+
+        P0-3: deliberately LEFT eager. The block is part of the system
+        prompt the model sees on the first request, so it cannot be
+        deferred past the first provider call without changing what the
+        model is told. Its cost is bounded instead: the project index
+        is incrementally cached (600s), RepoMap caches symbols by
+        (mtime, size) and the git-recent list, and this block itself is
+        cached per task text. On a trivial workspace it costs ~13ms
+        (measured 2026-11-30: mostly the `git log` subprocess plus
+        AST symbol extraction); on a large repo it grows with the
+        indexed file count, and that growth is used work — the prompt
+        content — not an unused rail. See the P0-3 report for the
+        measured breakdown.
+        """
         if self.role != "build" or self.index is None:
             return ""
         if self.config is not None and not bool(
@@ -877,9 +1179,107 @@ class AgentRuntime:
                          f"the current task first):\n{rendered}")
         except Exception as exc:  # noqa: BLE001 - a map must never break a run
             _logger.debug("repo map failed: %s", exc)
+        # Option (b): snapshot the file set this block was built from.
+        # On every build path, never on a cache hit — the index may
+        # have picked up agent-created files since, and the baseline
+        # must stay "what the block knew". A rebuild (new task text)
+        # re-captures it, so files the rebuilt block already lists
+        # are never reported as new. The snapshot reads the in-memory
+        # incremental index, so it costs no re-scan.
+        if self.index is not None:
+            try:
+                self._repomap_baseline_files = set(
+                    self.index.data.get("files", {}))
+            except Exception as exc:  # noqa: BLE001 - baseline is best effort
+                _logger.debug("repomap baseline unavailable: %s", exc)
         self._repomap_cache_task = task
         self._repomap_cache = block
         return block
+
+    def _repomap_changed_paths(self, call: ToolCall,
+                               output: ToolOutput) -> list[str]:
+        """Workspace-relative paths a successful file-tool call changed.
+
+        The tool's "path" metadata when present (write/edit/patch/
+        format), plus the call arguments when it is not: delete and
+        move return no metadata, and a move changes both its source
+        and its target. Paths are normalised to workspace-relative
+        POSIX form so they match the index file set.
+        """
+        paths: list[str] = []
+        metadata = getattr(output, "metadata", None) or {}
+        meta_path = metadata.get("path")
+        if isinstance(meta_path, str) and meta_path:
+            paths.append(meta_path)
+        args = call.arguments or {}
+        for key in ("path", "target"):
+            value = args.get(key)
+            if isinstance(value, str) and value:
+                paths.append(value)
+        normalised: list[str] = []
+        seen: set[str] = set()
+        for path in paths:
+            rel = self._repomap_relpath(path)
+            if rel and rel not in seen:
+                seen.add(rel)
+                normalised.append(rel)
+        return normalised
+
+    def _repomap_relpath(self, path: str) -> str:
+        """Normalise a tool path to workspace-relative POSIX form."""
+        try:
+            candidate = Path(path)
+            if not candidate.is_absolute():
+                candidate = self.workspace / candidate
+            return candidate.resolve().relative_to(
+                self.workspace.resolve()).as_posix()
+        except (OSError, ValueError):
+            return path.replace(os.sep, "/").lstrip("./")
+
+    def _repomap_refresh_note(self) -> str | None:
+        """One-shot note listing files changed since the cached
+        repomap block was built, or None when there is nothing new
+        to report.
+
+        File paths only, capped at _MAX_REPOMAP_NOTE_FILES with a
+        "+N more" tail. Files already reported this run are not
+        reported again. The classification (new / changed / removed)
+        is against the baseline captured when the block was built
+        and the live filesystem — no re-index, no prompt rebuild.
+        """
+        if self._active_result is None:
+            return None
+        if self._repomap_baseline_files is None:
+            return None
+        pending = sorted(
+            path for path in self._repomap_changed_files
+            if path not in self._repomap_noted_files)
+        if not pending:
+            return None
+        baseline = self._repomap_baseline_files
+        new: list[str] = []
+        changed: list[str] = []
+        removed: list[str] = []
+        for path in pending[:_MAX_REPOMAP_NOTE_FILES]:
+            if not (self.workspace / path).exists():
+                removed.append(path)
+            elif path in baseline:
+                changed.append(path)
+            else:
+                new.append(path)
+        self._repomap_noted_files.update(pending)
+        parts = ["Repo map update — files changed since the repo map "
+                 "in your system prompt was built:"]
+        if new:
+            parts.append("new: " + ", ".join(new))
+        if changed:
+            parts.append("changed: " + ", ".join(changed))
+        if removed:
+            parts.append("removed: " + ", ".join(removed))
+        extra = len(pending) - _MAX_REPOMAP_NOTE_FILES
+        if extra > 0:
+            parts.append(f"(+{extra} more)")
+        return " ".join(parts)
 
     async def _on_tool_event(self, event) -> None:
         await self.ui.tool_line(event.tool, event.line)
@@ -969,12 +1369,45 @@ class AgentRuntime:
     async def _record_aux_usage(self, usage: Usage) -> None:
         await self._record_usage(usage, self._active_result, check_limits=True)
 
+    def _maybe_escalate_route(self) -> None:
+        """Cheap-first escalation: repeated tool failures move the
+        rest of this run to the primary model."""
+        if self._active_tier != "cheap" or self._route_escalated:
+            return
+        decision = self._routing.decide(
+            self._current_task, primary_model=self.model.model_id,
+            failures=self._failed_tool_calls)
+        if decision.escalated:
+            self._active_model_id = decision.model_id
+            self._active_tier = decision.tier
+            self._route_escalated = True
+            _logger.info("routing escalated to primary: %s",
+                         decision.reason)
+
     async def _record_usage(self, usage: Usage, result: RunResult | None,
-                            *, check_limits: bool = True) -> None:
+                            *, check_limits: bool = True,
+                            latency_s: float | None = None) -> None:
         self.session.add_usage(usage)
         if result is not None:
             result.usage.add(usage)
-        cost = estimate_cost_usd(self.model, usage)
+        # Pricing is only known for the primary model; a routed cheap
+        # model has unknown pricing here, so its cost stays unknown
+        # (None) instead of borrowing the primary's price.
+        cost = (estimate_cost_usd(self.model, usage)
+                if self._active_model_id == self.model.model_id else None)
+        if self._ledger is not None:
+            self._request_counter += 1
+            self._ledger.append(request_entry(
+                run_id=self.session.meta.id,
+                model=self._active_model_id,
+                provider=self.model.provider,
+                usage=usage, estimated_cost_usd=cost,
+                latency_s=latency_s, outcome="ok",
+                route=(self._active_tier
+                       if self._routing.active(self.model.model_id)
+                       else None),
+                request_id=f"{self.session.meta.id}-"
+                           f"{self._request_counter}"))
         if cost is not None:
             if result is not None:
                 result.cost_usd = (result.cost_usd or 0.0) + cost
@@ -1037,6 +1470,10 @@ class AgentRuntime:
 
 _FILE_TOOLS = {"write_file", "edit_file", "apply_patch", "delete_path",
                "move_path", "format_code"}
+
+# Option (b) repomap refresh: at most this many changed file paths in
+# one refresh note; the rest are summarised as "+N more".
+_MAX_REPOMAP_NOTE_FILES = 10
 
 # Backstop against a pathological tool flooding the session; every built-in
 # tool already bounds its own output far below this (shell <=100 KB).

@@ -59,6 +59,8 @@ def test_sandbox_off_by_default():
 
 
 def test_wrap_argv_shape(tmp_path):
+    if shutil.which("bwrap") is None:
+        pytest.skip("bwrap not installed on this host")
     plan = SandboxPlan(workspace=tmp_path, network_isolated=True)
     argv = plan.wrap(["/bin/echo", "hi"], cwd=tmp_path)
     assert argv[0].endswith("bwrap")
@@ -332,6 +334,8 @@ def test_sandbox_confines_reads_to_the_workspace(tmp_path):
 
 
 def test_wrap_argv_has_no_blanket_bind(tmp_path):
+    if shutil.which("bwrap") is None:
+        pytest.skip("bwrap not installed on this host")
     # The enumerated minimal view, pinned: no "--ro-bind / /" may
     # ever come back.
     plan = SandboxPlan(workspace=tmp_path, network_isolated=False)

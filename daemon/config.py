@@ -101,6 +101,9 @@ DEFAULTS: dict[str, Any] = {
         "planning": None,
         "research": None,
         "review": None,
+        # Cheap/local model id (same provider) for cheap-first routing;
+        # only used when optimization.routing.enabled is true.
+        "cheap": None,
     },
     "ui": {
         "theme": "obsidian",
@@ -224,6 +227,18 @@ DEFAULTS: dict[str, Any] = {
         },
         "reporting": {
             "enabled": True,
+        },
+        # Phase 1: append-only per-request cost ledger under
+        # <workspace>/.daemon/cost-ledger.jsonl (estimates labelled).
+        "cost_ledger": {
+            "enabled": True,
+        },
+        # Phase 1: cheap-first routing. Opt-in; also needs
+        # models.cheap set, otherwise behaviour is unchanged.
+        "routing": {
+            "enabled": False,
+            "escalate_after_failures": 2,
+            "simple_max_chars": 600,
         },
     },
 }

@@ -55,6 +55,11 @@ SLASH_COMMANDS = {
     "/clear": "start a fresh session",
     "/mcp": "MCP server status",
     "/skills": "list skills; attach with /skills use <name>",
+    "/mode": "permission mode: /mode [default|accept-edits|plan|bypass] (shift+tab cycles)",
+    "/todos": "show the agent's current todo list",
+    "/hooks": "list configured hooks",
+    "/bashes": "list background shell tasks",
+    "/agent": "run a custom agent: /agent <name> <task>",
 }
 
 
@@ -110,9 +115,29 @@ class Repl:
                 if stripped.startswith("/"):
                     if self._dispatch(stripped):
                         break
+                elif stripped.startswith("!") and len(stripped) > 1:
+                    self._bash_mode(stripped[1:].strip())
+                elif stripped.startswith("#") and len(stripped) > 1:
+                    self._quick_memory(stripped[1:].strip())
                 else:
                     self._turn(stripped)
+                    if not getattr(self, "_collapsed", False):
+                        self._collapsed = True
+                        self.renderer.fork_collapsed(
+                            f"{self.ctx.permissions.mode} · "
+                            f"{self.ctx.model.model_id}")
+                    # Steering queue: messages typed while the agent
+                    # worked run next, in order.
+                    while getattr(self, "_queued", None):
+                        queued = self._queued.pop(0)
+                        self.renderer.line("muted", f"queued › {queued}")
+                        if queued.startswith("/"):
+                            if self._dispatch(queued):
+                                return
+                        else:
+                            self._turn(queued)
         finally:
+            self.renderer.fork_shutdown()
             self._loop.run_until_complete(self._shutdown())
             try:
                 asyncio.set_event_loop(None)
@@ -131,7 +156,13 @@ class Repl:
         if skills:
             self.renderer.line(
                 "muted", f"{len(skills)} skill(s) available - /skills to list")
-        self.renderer.line("muted", "type /help for commands, ctrl-d to exit")
+        from ..hooks import HookRunner
+        await HookRunner(self.ctx.config, self.ctx.workspace).run(
+            "SessionStart", {})
+        self.renderer.line(
+            "muted",
+            "shift+tab cycles mode (default/accept-edits/plan/bypass) · "
+            "@file mentions · !bash · #memory · /help")
 
     async def _shutdown(self) -> None:
         try:
@@ -164,23 +195,56 @@ class Repl:
             from prompt_toolkit import PromptSession
             from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
             from prompt_toolkit.completion import WordCompleter
+            from prompt_toolkit.formatted_text import HTML
             from prompt_toolkit.history import FileHistory
 
+            def _toolbar():
+                model = self.ctx.model
+                mode = getattr(self.ctx.permissions, "mode", "default")
+                left = mode
+                if model is not None:
+                    left += f" · {model.model_id} · {model.provider}"
+                return HTML(
+                    f" <b>{left}</b>"
+                    "   <ansigray>shift+tab mode · @file mention · "
+                    "!bash · #memory · /help · ctrl-d exit</ansigray>")
+
+            from prompt_toolkit.key_binding import KeyBindings
+
+            bindings = KeyBindings()
+
+            @bindings.add("s-tab")
+            def _cycle_mode(event):
+                self.ctx.permissions.cycle_mode()
+                event.app.invalidate()
+
             return PromptSession(
+                key_bindings=bindings,
                 history=FileHistory(str(self.ctx.home / "history")),
                 completer=WordCompleter(
                     sorted(SLASH_COMMANDS), ignore_case=True,
                     sentence=True),
                 auto_suggest=AutoSuggestFromHistory(),
                 enable_history_search=True,
+                placeholder=HTML(
+                    '<ansigray>Ask anything... "Fix a bug in this repo"'
+                    "</ansigray>"),
+                bottom_toolbar=_toolbar,
             )
         except Exception:  # noqa: BLE001 - graceful degradation
             return None
 
     def _read_line(self) -> str | None:
+        self._arm_idle_sleep()
+        prompt = "› "
         if self._prompt is not None:
-            return self._prompt.prompt("› ")
-        return input("› ")
+            line = self._prompt.prompt(prompt)
+        else:
+            line = input(prompt)
+        return line
+
+    def _arm_idle_sleep(self) -> None:
+        pass  # Fork saved, not used in CLI
 
     def _offer_demo(self) -> None:
         """The front-door demo offer (demo mode only, once per run).
@@ -206,9 +270,17 @@ class Repl:
     # ------------------------------------------------------------- agent turn
 
     def _turn(self, text: str) -> None:
-        task = self._loop.create_task(self._run_turn(text))
+        self.renderer.user_echo(text)
+        from .mentions import expand_mentions
+        expanded, mentioned = expand_mentions(text, self.ctx.workspace)
+        if mentioned:
+            self.renderer.line("dim", "  @ " + ", ".join(mentioned))
+        self.renderer.fork_thinking_start()
+        task = self._loop.create_task(self._run_turn(expanded))
+        self._start_queue_reader()
         try:
-            self._loop.run_until_complete(asyncio.shield(task))
+            self._loop.run_until_complete(task)
+            self.renderer.fork_merge()
         except KeyboardInterrupt:
             task.cancel()
             self._drain(task)
@@ -217,9 +289,66 @@ class Repl:
             self._render_error(exc)
         except Exception as exc:  # noqa: BLE001
             self.renderer.line("error", describe_exception(exc))
+        finally:
+            self.renderer.fork_thinking_stop()
+            self._stop_queue_reader()
+            from ..hooks import HookRunner
+            try:
+                self._loop.run_until_complete(
+                    HookRunner(self.ctx.config, self.ctx.workspace).run(
+                        "Stop", {}))
+            except Exception:  # noqa: BLE001 - hooks never break the REPL
+                pass
+
+    # Steering queue: DISABLED. The old reader thread blocked on
+    # sys.stdin.readline() during a turn and _stop_queue_reader only
+    # set an event, so the thread stayed alive after the turn and
+    # stole the user's next line(s) from prompt_toolkit — the REPL
+    # looked frozen after the first reply. One stdin owner at a time:
+    # prompt_toolkit owns it between turns, nobody reads it during a
+    # turn until the REPL goes async.
+    def _start_queue_reader(self) -> None:
+        self._queued = getattr(self, "_queued", [])
+
+    def _stop_queue_reader(self) -> None:
+        pass
+
+    def _bash_mode(self, command: str) -> None:
+        """!command - run shell directly, output shown, not sent to model."""
+        import subprocess
+        self.renderer.line("dim", f"  ! {command}")
+        try:
+            proc = subprocess.run(
+                command, shell=True, cwd=str(self.ctx.workspace),
+                capture_output=True, text=True, timeout=120)
+            out = (proc.stdout or "") + (proc.stderr or "")
+            for line in out.splitlines()[:100]:
+                self.renderer.line("muted", f"  {line}")
+            if proc.returncode:
+                self.renderer.line("warn", f"  exit {proc.returncode}")
+        except Exception as exc:  # noqa: BLE001
+            self.renderer.line("error", describe_exception(exc))
+
+    def _quick_memory(self, text: str) -> None:
+        """#text - save a memory note instantly."""
+        try:
+            self.ctx.memory.add(text, kind="note", scope="project")
+            self.renderer.line("success", f"  remembered: {text}")
+        except Exception as exc:  # noqa: BLE001
+            self.renderer.line("error", describe_exception(exc))
 
     async def _run_turn(self, text: str) -> None:
         try:
+            from ..hooks import HookRunner
+            hook = await HookRunner(
+                self.ctx.config, self.ctx.workspace).run(
+                "UserPromptSubmit", {"prompt": text})
+            if hook.blocked:
+                self.renderer.line(
+                    "warn", f"blocked by hook: {hook.message}")
+                return
+            if hook.additional_context:
+                text = text + "\n\n[hook context] " + hook.additional_context
             result = await self.runtime.run(text)
             if result.interrupted:
                 self.renderer.line("warn", "run interrupted")
@@ -228,6 +357,8 @@ class Repl:
                     "muted", "changed: " + ", ".join(result.files_changed[:8]) +
                              (f" (+{len(result.files_changed) - 8})" if
                               len(result.files_changed) > 8 else ""))
+            if not result.interrupted:
+                self.renderer.fork_celebrate()
             # Show token counter after each turn
             self._show_token_counter()
         except DaemonError:
@@ -331,8 +462,15 @@ class Repl:
     def _cmd_agents(self, rest: str) -> bool:
         for role in subagent_roles():
             self.renderer.line("accent", role)
-        self.renderer.line("muted", "use /review, /debug, /research or ask "
-                                    "the agent to delegate")
+        from ..custom_agents import load_custom_agents
+        custom = load_custom_agents(self.ctx.workspace, self.ctx.home)
+        for name, agent in sorted(custom.items()):
+            self.renderer.line(
+                "accent",
+                f"{name}  [custom/{agent.source}]  {agent.description}")
+        self.renderer.line("muted", "use /review, /debug, /research, "
+                                    "/agent <name> <task>, or ask the "
+                                    "agent to delegate")
         return False
 
     def _cmd_tools(self, rest: str) -> bool:
@@ -365,6 +503,87 @@ class Repl:
                 + (f"[{rule.origin}]" if rule.origin != "default" else ""))
         self.renderer.line("muted", "add rules via config permissions.rules")
         return False
+
+    def _cmd_mode(self, rest: str) -> bool:
+        from ..permissions import MODES
+        if not rest:
+            self.renderer.line(
+                "accent",
+                f"mode: {self.ctx.permissions.mode} "
+                f"(shift+tab cycles: {' → '.join(MODES)})")
+            return False
+        try:
+            mode = self.ctx.permissions.set_mode(rest.strip().lower())
+        except ValueError as exc:
+            self.renderer.line("error", str(exc))
+            return False
+        self.renderer.line("success", f"mode: {mode}")
+        return False
+
+    def _cmd_todos(self, rest: str) -> bool:
+        from ..tools.todo import get_todos, render_todos
+        todos = get_todos(self.ctx.workspace)
+        self.renderer.line(
+            "muted", render_todos(todos) if todos else "no todos yet")
+        return False
+
+    def _cmd_hooks(self, rest: str) -> bool:
+        from ..hooks import HookRunner
+        hooks = HookRunner(self.ctx.config, self.ctx.workspace).list_hooks()
+        if not any(hooks.values()):
+            self.renderer.line(
+                "muted",
+                "no hooks configured - add [hooks] to .daemon/config.toml")
+            return False
+        for event, entries in hooks.items():
+            for hook in entries:
+                self.renderer.line(
+                    "accent",
+                    f"{event}  {hook.matcher or '*'}  →  {hook.command}")
+        return False
+
+    def _cmd_bashes(self, rest: str) -> bool:
+        from ..tools.background import list_background_tasks
+        tasks = list_background_tasks(self.ctx.workspace)
+        if not tasks:
+            self.renderer.line("muted", "no background tasks")
+            return False
+        for task in tasks:
+            self.renderer.line(
+                "accent",
+                f"{task['task_id']}  {task['status']}  {task['command']}")
+        return False
+
+    def _cmd_agent(self, rest: str) -> bool:
+        from ..custom_agents import load_custom_agents
+        agents = load_custom_agents(self.ctx.workspace, self.ctx.home)
+        parts = rest.split(None, 1)
+        if len(parts) < 2 or parts[0] not in agents:
+            names = ", ".join(sorted(agents)) or "none"
+            self.renderer.line(
+                "muted",
+                f"usage: /agent <name> <task> · custom agents: {names} "
+                f"(define in .daemon/agents/<name>.md)")
+            return False
+        agent = agents[parts[0]]
+        self.renderer.fork_clones(3, f"sub-agent: {agent.name}")
+        self.renderer.line("accent", f"agent {agent.name}: {parts[1]}")
+        self._loop.run_until_complete(self._run_custom_agent(agent, parts[1]))
+        self.renderer.fork_merge()
+        return False
+
+    async def _run_custom_agent(self, agent, task: str) -> None:
+        from ..tools import default_registry, read_only_registry
+        registry = (read_only_registry() if agent.read_only
+                    else default_registry())
+        if agent.tools:
+            for name in list(registry.names()):
+                if name not in agent.tools:
+                    registry.unregister(name)
+        runtime = self.ctx.build_runtime(
+            ui=self.renderer, registry=registry,
+            system_prompt=agent.prompt)
+        await runtime.run(task)
 
     # -------------------------------------------------------------- planning
 
@@ -564,6 +783,7 @@ class Repl:
         return False
 
     def _run_subagent(self, role: str, brief: str) -> None:
+        self.renderer.fork_clones(3, f"sub-agent: {role}")
         orchestrator = self._orchestrator()
 
         async def _go() -> None:
@@ -584,7 +804,7 @@ class Repl:
 
         task = self._loop.create_task(_go())
         try:
-            self._loop.run_until_complete(asyncio.shield(task))
+            self._loop.run_until_complete(task)
         except KeyboardInterrupt:
             task.cancel()
             self._drain(task)

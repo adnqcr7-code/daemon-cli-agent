@@ -191,6 +191,25 @@ DEFAULT_RULES: list[Rule] = [
 # rule can change that.
 _CREDENTIAL_TOOLS = ("read_credentials",)
 
+# Permission modes (Claude Code-style, cycled with shift+tab in the REPL):
+# default -> accept-edits -> plan -> bypass -> default ...
+MODES = ("default", "accept-edits", "plan", "bypass")
+
+# File-edit tools accept-edits auto-approves (when they would ASK).
+EDIT_TOOLS = frozenset({
+    "write_file", "edit_file", "apply_patch", "create_dir",
+    "format_code", "move_path",
+})
+
+# Known read-only tools: allowed in plan mode per normal rules even
+# when the caller does not pass read_only=True.
+READ_ONLY_TOOLS = frozenset({
+    "read_file", "list_dir", "glob", "search_files", "file_info",
+    "find_symbols", "references", "diagnostics", "project_map",
+    "git_status", "git_diff", "git_log", "git_branches", "git_show",
+    "make_diff",
+})
+
 
 class PermissionEngine:
     def __init__(
@@ -202,10 +221,15 @@ class PermissionEngine:
         assume_yes: bool = False,
         session_grant_ttl_minutes: float | None = None,
         run_id: str | None = None,
+        mode: str = "default",
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
         self.approver = approver
         self.assume_yes = assume_yes
+        if mode not in MODES:
+            raise ValueError(
+                f"unknown permission mode {mode!r}; expected one of {MODES}")
+        self.mode = mode
         # Event-kernel run id (v0.9.0 Phase 1): the session id of the
         # run whose decisions this engine records. None outside a
         # run (library use, verify-only callers) - then decisions are
@@ -229,6 +253,20 @@ class PermissionEngine:
             self._load_grant_state()
 
     # ------------------------------------------------------------------ API
+
+    def set_mode(self, mode: str) -> str:
+        """Switch permission mode; returns the new mode."""
+        if mode not in MODES:
+            raise ValueError(
+                f"unknown permission mode {mode!r}; expected one of {MODES}")
+        if mode != self.mode:
+            self.mode = mode
+            audit("permission-mode", mode=mode)
+        return self.mode
+
+    def cycle_mode(self) -> str:
+        """Advance to the next mode (shift+tab order); returns it."""
+        return self.set_mode(MODES[(MODES.index(self.mode) + 1) % len(MODES)])
 
     def check(self, tool_name: str, args: dict[str, Any], *,
               read_only: bool = False, mutating: bool = False,
@@ -261,6 +299,7 @@ class PermissionEngine:
                 reasons.extend(level_reasons)
 
         # 2. Path containment: filesystem access outside the workspace asks.
+        outside_workspace = False
         if files:
             outside = [
                 path for path in files
@@ -268,6 +307,7 @@ class PermissionEngine:
                     self.workspace_root, path, args)
             ]
             if outside:
+                outside_workspace = True
                 reasons.append("touches paths outside the workspace")
                 level = "deny" if level == "deny" else "ask"
 
@@ -319,6 +359,12 @@ class PermissionEngine:
                                            mutating=mutating, network=network,
                                            level=level))
 
+        effect, mode_reason = self._apply_mode(
+            effect, tool_name, read_only=read_only, mutating=mutating,
+            level=level, outside_workspace=outside_workspace)
+        if mode_reason:
+            reasons.append(mode_reason)
+
         summary = _describe(tool_name, args, command_text)
         if level_reasons:
             reasons = level_reasons + [r for r in reasons
@@ -336,6 +382,24 @@ class PermissionEngine:
     def resolve(self, decision: Decision) -> Decision:
         """Resolve an ASK decision into ALLOW/DENY via the approver."""
         if decision.effect is not Effect.ASK:
+            return decision
+        # Mode auto-approval (check() normally converts these already;
+        # this covers ASK decisions built elsewhere). plan.execute is
+        # exempt: bypass never substitutes for plan approval.
+        if decision.tool != "plan.execute" and (
+                self.mode == "bypass"
+                or (self.mode == "accept-edits"
+                    and decision.tool in EDIT_TOOLS)):
+            decision.effect = Effect.ALLOW
+            audit("permission-mode-allow", tool=decision.tool,
+                  detail=decision.summary, mode=self.mode)
+            via = f"mode:{self.mode}"
+            emit_event(self.run_id, "permission.decided", {
+                "tool": decision.tool, "effect": decision.effect.value,
+                "target": (decision.files[0] if decision.files else "-"),
+                "reason": decision.reasons[0] if decision.reasons
+                          else "default policy",
+                "key": decision.key, "via": via})
             return decision
         if self.approver is not None:
             approved, remember = self.approver(decision)
@@ -434,17 +498,20 @@ class PermissionEngine:
         decision = self._finish(decision, None)
         previous_approver = self.approver
         previous_assume_yes = self.assume_yes
+        previous_mode = self.mode
         try:
             if approver is not None:
                 self.approver = approver
-            # Neutralise assume-yes for this one decision: plan
-            # approval is never a default.
+            # Neutralise assume-yes and bypass for this one decision:
+            # plan approval is never a default.
             self.assume_yes = False
+            self.mode = "default"
             resolved = self.resolve(decision)
             return resolved.effect is Effect.ALLOW
         finally:
             self.approver = previous_approver
             self.assume_yes = previous_assume_yes
+            self.mode = previous_mode
 
     def remember(self, key: str, effect: Effect, *,
                  ttl_minutes: float | None = None) -> None:
@@ -599,6 +666,41 @@ class PermissionEngine:
             _logger.warning("grant state not persisted (%s); grant "
                             "windows will restart with the next "
                             "process", exc)
+
+    def _apply_mode(self, effect: Effect, tool_name: str, *,
+                    read_only: bool, mutating: bool, level: str,
+                    outside_workspace: bool) -> tuple[Effect, str | None]:
+        """Permission-mode adjustment of a resolved effect.
+
+        Floors are untouchable: a DENY (credential access, dangerous
+        command) stays DENY in every mode, bypass included.
+        """
+        if effect is Effect.DENY or self.mode == "default":
+            return effect, None
+        if self.mode == "plan":
+            if tool_name == "run_command":
+                if level == "allow":
+                    return Effect.ALLOW, \
+                        "plan mode: read-only command allowed"
+                return Effect.DENY, \
+                    "plan mode: only read-only commands may run"
+            if read_only and not mutating:
+                return effect, None
+            if tool_name in READ_ONLY_TOOLS and not mutating:
+                return effect, None
+            return Effect.DENY, \
+                "plan mode: mutating tools are disabled while planning"
+        if effect is not Effect.ASK:
+            return effect, None
+        if self.mode == "bypass":
+            return Effect.ALLOW, "bypass mode: ask auto-approved"
+        if self.mode == "accept-edits" and tool_name in EDIT_TOOLS:
+            if outside_workspace:
+                # Auto-accept covers the workspace; escaping it
+                # still asks, exactly like Claude Code.
+                return effect, None
+            return Effect.ALLOW, "accept-edits mode: edit auto-approved"
+        return effect, None
 
     def _finish(self, decision: Decision,
                 command_text: str | None) -> Decision:

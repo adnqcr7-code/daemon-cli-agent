@@ -100,6 +100,20 @@ All filesystem tool paths resolve inside the trusted workspace:
 
 ## Shell sandbox (opt-in)
 
+The sandbox is **off by default** (`sandbox.shell = false`): shell
+commands run unsandboxed unless you opt in. That is the documented
+behaviour. When sandboxing *was* requested but no backend is
+available (no bwrap, probe fails, non-Linux), a run **fails closed**
+rather than silently running unsandboxed — the shell tool refuses and
+the failure names the missing backend. Two explicit escapes: pass
+`--allow-unsandboxed-shell` (or set `DAEMON_ALLOW_UNSANDBOXED=1`) to
+run the shell unsandboxed anyway, accepting the risk, or `--no-shell`
+to run without the shell tool at all (shell-requiring work refuses
+cleanly). Both flags exist on `daemon run` and `daemon demo`, and
+`daemon doctor` reports the shell policy. The default (sandbox off)
+keeps the long-standing unsandboxed behaviour; only a run that
+*requested* the sandbox fails closed.
+
 With `sandbox.shell = true`, shell commands run inside bubblewrap: a
 fresh tmpfs root with only an enumerated runtime surface bound in
 (`/usr` plus the merged-usr links, a minimal `/etc`, `/proc`, `/dev`,

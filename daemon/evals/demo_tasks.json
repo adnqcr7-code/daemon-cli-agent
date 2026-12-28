@@ -1,1 +1,17 @@
-{"tasks":[{"checks":{"files_contain":{"greeter.py":"\"\"\"Greet.\"\"\""}},"fixture":"fixtures/demo-docstring","id":"demo-docstring","prompt":"Add a docstring to greeter.py"}]}
+{
+  "kind": "workflow",
+  "note": "Workflow/smoke tests (scripted provider \u2014 does not measure model intelligence)",
+  "tasks": [
+    {
+      "checks": {
+        "files_contain": {
+          "greeter.py": "\"\"\"Greet.\"\"\""
+        }
+      },
+      "fixture": "fixtures/demo-docstring",
+      "id": "demo-docstring",
+      "prompt": "Add a docstring to greeter.py",
+      "kind": "workflow"
+    }
+  ]
+}

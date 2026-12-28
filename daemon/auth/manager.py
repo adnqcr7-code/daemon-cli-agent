@@ -78,10 +78,14 @@ class AuthManager:
                     f"without --provider to use automatic detection, or pass "
                     f"--base-url for a custom OpenAI-compatible endpoint.")
 
-        # -- local providers need no key ------------------------------------
+        # -- keyless providers (local servers, free gateways) ---------------
         if descriptor is not None and not descriptor.requires_key and key is None \
                 and env_var is None:
-            io.info(f"{descriptor.name} runs locally - no API key needed.")
+            if descriptor.category == "local":
+                io.info(f"{descriptor.name} runs locally - no API key needed.")
+            else:
+                note = descriptor.keyless_note or "no key required"
+                io.info(f"{descriptor.name}: no API key needed ({note}).")
             endpoint = base_url or descriptor.base_url
             profile = Profile(provider=descriptor.id, label=label,
                               endpoint=endpoint)

@@ -136,3 +136,26 @@ def test_registry_order_is_preserved():
     positions = [order.index(tool.name) for tool in selected]
 
     assert positions == sorted(positions)
+
+
+def test_mcp_tools_are_never_pruned():
+    selector = ToolSelector(_config(max_tools=15))
+    tools = _registry() + [
+        FakeTool("mcp_echo_add", "Add two integers", "mcp"),
+        FakeTool("mcp_echo_echo", "Echo text back", "mcp"),
+    ]
+
+    selected = selector.select("fix the login bug", tools)
+
+    names = {tool.name for tool in selected}
+    assert "mcp_echo_add" in names
+    assert "mcp_echo_echo" in names
+
+
+def test_tool_named_in_task_is_always_advertised():
+    selector = ToolSelector(_config(max_tools=15))
+    tools = _registry()
+
+    selected = selector.select("please use web_search for this", tools)
+
+    assert "web_search" in {tool.name for tool in selected}

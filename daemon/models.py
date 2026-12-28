@@ -106,7 +106,7 @@ _COMPILED = [(re.compile(pattern), caps) for pattern, caps in _CATALOG]
 
 # Providers whose model ids embed the upstream vendor ("openai/gpt-4o").
 _VENDOR_PREFIXED = {"openrouter", "together", "deepinfra", "fireworks", "groq",
-                    "cerebras", "nvidia", "sambanova", "huggingface"}
+                    "cerebras", "nvidia", "sambanova", "huggingface", "kilo"}
 
 
 def _normalise_ids(model_id: str) -> list[str]:

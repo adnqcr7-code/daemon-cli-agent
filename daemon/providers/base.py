@@ -20,6 +20,7 @@ import httpx
 
 from ..config import Config
 from ..errors import ProviderError
+from ..http_client import async_client
 from ..log import get_logger
 from .catalog import ProviderDescriptor
 from .types import ChatRequest, Message, RemoteModel, StreamEvent, Usage
@@ -70,7 +71,7 @@ class ProviderAdapter(ABC):
 
     def _client_http(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(
+            self._client = async_client(
                 timeout=self._timeouts(),
                 headers={"User-Agent": self._user_agent(), **self.auth_headers(),
                          **self._extra_headers},
@@ -147,6 +148,8 @@ class ProviderAdapter(ABC):
                 await self._backoff(attempt, f"transport error: {exc}")
                 continue
             if response.status_code in RETRYABLE_STATUS and attempt < attempts - 1:
+                if self._is_quota_error(response):
+                    raise self._error(response)
                 await self._backoff(attempt, f"HTTP {response.status_code}",
                                     retry_after=response.headers.get("Retry-After"))
                 continue
@@ -179,6 +182,8 @@ class ProviderAdapter(ABC):
                 ) as response:
                     if response.status_code in RETRYABLE_STATUS and attempt < attempts - 1:
                         await response.aread()
+                        if self._is_quota_error(response):
+                            raise self._error(response)
                         await self._backoff(attempt, f"HTTP {response.status_code}",
                                             retry_after=response.headers.get("Retry-After"))
                         continue
@@ -235,6 +240,23 @@ class ProviderAdapter(ABC):
         _logger.debug("retrying %s in %.1fs (%s)", self.id, delay, reason)
         await asyncio.sleep(delay)
 
+    @staticmethod
+    def _is_quota_error(response: httpx.Response) -> bool:
+        """Daily/quota limits do not clear by retrying in seconds.
+
+        Usually a 429, but gateways also surface an exhausted upstream
+        key as 422 (Kilo: "Key limit exceeded (daily limit)")."""
+        if response.status_code not in (422, 429):
+            return False
+        try:
+            body = response.text.lower()
+        except Exception:  # noqa: BLE001
+            return False
+        return any(marker in body for marker in (
+            "free-models-per-day", "quota", "daily limit",
+            "insufficient_quota", "billing", "key limit exceeded",
+            "limit exceeded"))
+
     def _error(self, response: httpx.Response) -> ProviderError:
         body = ""
         try:
@@ -244,14 +266,27 @@ class ProviderAdapter(ABC):
         from ..security import redact
 
         hint = None
-        if response.status_code in (401, 403):
+        message = None
+        if self._is_quota_error(response):
+            message = (f"{self.display_name} free daily limit hit for "
+                       "this model. It resets at midnight UTC. Rotate "
+                       "to another free model (daemon models list), "
+                       "wait, or switch provider.")
+            hint = "Quota exhausted; retrying now will not help."
+        elif response.status_code in (401, 403):
             hint = "Check the API key for this provider (daemon auth test)."
         elif response.status_code == 429:
-            hint = "Rate limited or quota exceeded; retry shortly."
+            message = (f"{self.display_name} rate-limited this model "
+                       "(shared free pool). Retry shortly or rotate "
+                       "free models (daemon models list).")
+            hint = "Rate limited; retry shortly or rotate free models."
         return ProviderError(
-            f"{self.display_name} HTTP {response.status_code}: {redact(body)}",
+            message or f"{self.display_name} HTTP {response.status_code}: "
+                       f"{redact(body)}",
             provider=self.id, status=response.status_code,
-            retryable=response.status_code in RETRYABLE_STATUS, hint=hint)
+            retryable=(response.status_code in RETRYABLE_STATUS
+                       and not self._is_quota_error(response)),
+            hint=hint)
 
     # -- conversation helpers ------------------------------------------------
 

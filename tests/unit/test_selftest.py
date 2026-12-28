@@ -68,8 +68,14 @@ def test_full_selftest_is_partial_without_credentials() -> None:
     assert by_name["model leg"].status == "SKIP"
     assert "no credentials" in by_name["model leg"].detail
     for name, leg in by_name.items():
-        if name != "model leg":
-            assert leg.status == "PASS", f"{name}: {leg.detail}"
+        if name == "model leg":
+            continue
+        # Hosts without a sandbox backend (macOS/Windows runners)
+        # honestly SKIP the sandbox leg instead of passing it.
+        if name == "sandbox probe" and leg.status == "SKIP":
+            assert "no sandbox backend" in leg.detail
+            continue
+        assert leg.status == "PASS", f"{name}: {leg.detail}"
 
 
 def test_selftest_cli_json() -> None:

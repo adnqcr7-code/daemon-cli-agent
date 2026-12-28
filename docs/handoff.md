@@ -1,5 +1,10 @@
 # Release handoff — daemon-cli-agent v0.9.0
 
+> **Historical document — v0.9.0, superseded by v1.0.0.** This is the
+> release handoff as written for v0.9.0 on 2026-11-25. It is kept
+> verbatim as the record of that release; do not update it to v1.0.0.
+> Current status lives in `docs/status.md`.
+
 _Written 2026-11-25, Phase 5 of the v0.9.0 plan
 (`docs/specs/v0.9.0-plan.md`). Phases 1–4 complete; hostile review round 4
 passed with zero FAILs. **Nothing in this release is pushed** — merge to

@@ -1,15 +1,14 @@
 """Design references from the BITON interface library.
 
-BITON (https://biton-eta.vercel.app) is an open library of documented UI
+BITON (https://biton.is-a.dev) is an open library of documented UI
 design studies. Each study documents the palette, typography, spacing,
 components and ordered flow of one interface - exactly the constraints a
 coding agent needs to build something that looks intentional rather than
 generic.
 
-The public site ships its whole catalogue inside ``index.html`` as
-``var DESIGNS = [...]``, so the full spec (including the token details its
-read-only MCP preview does not return yet) is readable with one plain HTTP
-GET: no API key, no browser, no scraping of screenshots. This module
+The public site serves its catalogue as JSON at
+``/api/mcp?tool=list_pages`` (and one design in full, code included, at
+``?tool=get_design&slug=...``): no API key, no browser. This module
 fetches that catalogue, caches it under the Daemon home directory, searches
 it and renders a build brief the Build agent can follow.
 
@@ -29,12 +28,13 @@ import httpx
 
 from .config import daemon_home
 from .errors import DesignError
+from .http_client import async_client
 from .log import get_logger
 from .security import scan_injection
 
 _logger = get_logger("designs")
 
-BITON_BASE_URL = "https://biton-eta.vercel.app"
+BITON_BASE_URL = "https://biton.is-a.dev"
 _CACHE_TTL_S = 6 * 60 * 60
 _TIMEOUT = httpx.Timeout(25.0, connect=10.0)
 _UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -330,6 +330,11 @@ class Design:
             for key, value in palette.items():
                 label = _PALETTE_LABELS.get(str(key), str(key))
                 lines.append(f"- {label}: {value}")
+        elif isinstance(palette, list) and palette:
+            lines += ["", "## Colour palette (exact hex)"]
+            lines += [f"- {value}" for value in palette]
+        if self.data.get("prompt"):
+            lines += ["", "## BITON build prompt", str(self.data["prompt"])]
         typography = self.data.get("type") or {}
         if isinstance(typography, dict) and typography:
             lines += ["", "## Typography"]
@@ -385,7 +390,7 @@ class BitonClient:
                  ttl_s: int = _CACHE_TTL_S) -> None:
         self.base_url = base_url.rstrip("/")
         self.cache_path = (Path(cache_dir) if cache_dir else
-                           daemon_home() / "cache") / "biton-designs.json"
+                           daemon_home() / "cache") / "biton-designs-v2.json"
         self.ttl_s = ttl_s
 
     # -- catalogue -----------------------------------------------------------
@@ -408,18 +413,31 @@ class BitonClient:
         except OSError as exc:  # a cache failure must never break a lookup
             _logger.debug("cannot write design cache: %s", exc)
 
-    async def _fetch_html(self) -> str:
+    async def _fetch_json(self, params: dict) -> dict:
         try:
-            async with httpx.AsyncClient(timeout=_TIMEOUT,
+            async with async_client(timeout=_TIMEOUT,
                                          follow_redirects=True,
                                          headers={"User-Agent": _UA}) as client:
-                response = await client.get(self.base_url + "/")
+                response = await client.get(self.base_url + "/api/mcp",
+                                            params=params)
         except httpx.HTTPError as exc:
             raise DesignError(f"Cannot reach BITON: {exc}",
                               hint="Check the network, or retry later.") from exc
         if response.status_code >= 400:
             raise DesignError(f"BITON returned HTTP {response.status_code}.")
-        return response.text
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise DesignError("BITON returned invalid JSON.") from exc
+        if not isinstance(payload, dict):
+            raise DesignError("BITON returned an unexpected payload.")
+        return payload
+
+    async def _fetch_entries(self) -> list[dict]:
+        payload = await self._fetch_json({"tool": "list_pages", "full": "1"})
+        pages = payload.get("pages") or []
+        return [_normalize(page) for page in pages
+                if isinstance(page, dict) and page.get("slug")]
 
     async def designs(self, *, refresh: bool = False) -> list[Design]:
         cached = self._load_cache()
@@ -428,21 +446,20 @@ class BitonClient:
             if time.time() - fetched_at < self.ttl_s:
                 return [self._design(entry) for entry in entries]
         try:
-            html = await self._fetch_html()
+            entries = await self._fetch_entries()
         except DesignError:
             if cached and cached[1]:
                 _logger.warning("BITON unreachable; using cached catalogue")
                 return [self._design(entry) for entry in cached[1]]
             raise
-        entries = [_slim(entry) for entry in extract_catalogue(html)]
-        entries = [entry for entry in entries if isinstance(entry, dict)]
         self._write_cache(entries)
         return [self._design(entry) for entry in entries]
 
     def _design(self, data: dict) -> Design:
-        return Design(data=data,
-                      url=f"{self.base_url}/designs/{data.get('id')}",
-                      base_url=self.base_url)
+        url = data.get("url") or f"{self.base_url}/{data.get('id')}"
+        if url.startswith("/"):
+            url = self.base_url + url
+        return Design(data=data, url=str(url), base_url=self.base_url)
 
     # -- queries -------------------------------------------------------------
 
@@ -468,15 +485,49 @@ class BitonClient:
 
     async def get(self, reference: str, *, refresh: bool = False) -> Design:
         slug = _slug_from(reference)
+        if slug in ("biton.is-a.dev", "biton-eta.vercel.app", "biton"):
+            raise DesignError(
+                "That is the BITON homepage, not one design.",
+                hint="Use design_search to pick a design, then design_get "
+                     "its slug.")
         designs = await self.designs(refresh=refresh)
         for design in designs:
             if design.slug.lower() == slug:
-                return design
+                try:
+                    full = await self._fetch_json(
+                        {"tool": "get_design", "slug": slug})
+                except DesignError:
+                    return design
+                merged = {**design.data, **_normalize(full)}
+                return self._design(merged)
         near = await self.search(slug.replace("-", " "), limit=3,
                                  refresh=False)
         hint = ("Closest matches: " +
                 ", ".join(item.slug for item in near)) if near else None
         raise DesignError(f"No BITON design named '{slug}'.", hint=hint)
+
+
+def _normalize(entry: dict) -> dict:
+    """Map a BITON API entry onto the catalogue shape Design expects."""
+    if entry.get("id") and not entry.get("slug"):
+        return _slim(entry) or {}
+    palette = entry.get("palette") or entry.get("pal")
+    return {
+        "id": entry.get("slug"),
+        "title": entry.get("name") or entry.get("title"),
+        "app": entry.get("name") or entry.get("title"),
+        "cat": entry.get("category") or entry.get("cat"),
+        "sub": entry.get("cat") if entry.get("category") else None,
+        "desc": entry.get("job") or entry.get("sub"),
+        "pal": palette,
+        "tags": entry.get("keywords") or entry.get("search") or "",
+        "liveUrl": entry.get("url"),
+        "url": entry.get("url"),
+        "kind": entry.get("kind"),
+        "theme": entry.get("theme"),
+        "prompt": entry.get("prompt"),
+        "screenshot": entry.get("screenshot"),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -498,7 +549,15 @@ def _score(design: Design, terms: list[str]) -> int:
                       str(design.data.get("desc") or ""),
                       " ".join(design.components)]
     haystack = " ".join(haystack_parts).lower()
-    return sum(1 for term in terms if term in haystack)
+    words = set(_words(haystack))
+    def _hit(term: str) -> bool:
+        if term in haystack:
+            return True
+        # banking -> bank, shops -> shop: prefix match either way.
+        return len(term) >= 4 and any(
+            word.startswith(term[:4]) or term.startswith(word)
+            for word in words if len(word) >= 4)
+    return sum(1 for term in terms if _hit(term))
 
 
 def _passes(design: Design, *, platform: str | None, style: str | None,

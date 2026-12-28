@@ -190,6 +190,22 @@ class RunCommandTool(Tool):
         command = args["command"].strip()
         if not command:
             raise ToolError("Empty command.")
+        # P0-1 fail-closed: when sandboxing was requested but no
+        # backend is available and nobody explicitly opted in to
+        # unsandboxed execution, refuse instead of running silently
+        # unsandboxed. A policy attached by build_context (flags)
+        # wins; otherwise resolve fresh from config + env.
+        from ..sandbox import emit_shell_policy_warning, resolve_shell_policy
+
+        policy = getattr(ctx.config, "shell_policy", None)
+        if policy is None:
+            policy = resolve_shell_policy(ctx.config)
+        # The one stderr line, on BOTH branches: refused runs and
+        # explicitly-opted-in unsandboxed runs alike. Emitted once
+        # per process (shared helper), so startup + tool agree.
+        emit_shell_policy_warning(policy)
+        if not policy.shell_enabled:
+            raise ToolError(policy.refusal)
         cwd = resolve_in_root(ctx.workspace_root, args.get("cwd") or ".")
         if not cwd.exists():
             raise ToolError(f"Working directory does not exist: {args.get('cwd')}")

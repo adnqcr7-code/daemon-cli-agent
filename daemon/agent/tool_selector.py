@@ -39,7 +39,7 @@ _CORE_TOOLS = (
     "read_file", "write_file", "edit_file", "apply_patch",
     "list_dir", "glob", "search_files", "file_info",
     "run_command", "run_tests", "git_status", "git_diff",
-    "compact_context", "memory_note",
+    "compact_context", "memory_note", "todo_write", "bash_output",
 )
 
 
@@ -115,8 +115,13 @@ class ToolSelector:
             return list(tools)
 
         terms = _words(task)
+        # MCP tools are never pruned: the user explicitly configured and
+        # approved that server, and keyword scoring cannot guess what a
+        # remote tool does from its name/description alone. A tool named
+        # exactly in the task is likewise always advertised.
         chosen = {tool.name for tool in tools
-                  if tool.name in self.core or tool.name in self._used}
+                  if tool.name in self.core or tool.name in self._used
+                  or tool.category == "mcp" or tool.name in terms}
 
         ranked = sorted(
             ((self._score(tool, terms), tool) for tool in tools

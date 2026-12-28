@@ -131,15 +131,17 @@ def test_container_probe_failure_is_honest(monkeypatch) -> None:
 
 def test_bwrap_backend_live(tmp_path) -> None:
     """The real bwrap backend on this host: denied read, secret env
-    absent, trivial command works. (Filesystem-only here: the kernel
-    rejects --unshare-net, so network_isolated is False.)"""
+    absent, trivial command works. network_isolated is host-dependent:
+    some kernels reject --unshare-net (filesystem-only, False), others
+    allow it (True, e.g. GitHub runners) — either is correct here."""
     workspace = tmp_path / "ws"
     workspace.mkdir()
     backend = BwrapBackend()
-    assert backend.available()
+    if not backend.available():
+        pytest.skip("bwrap not available on this host")
     ok, _detail = backend.probe()
     assert ok
-    assert backend.network_isolated is False
+    assert isinstance(backend.network_isolated, bool)
     secret = tmp_path / "outside-secret.txt"
     secret.write_text("bwrap-secret-marker", encoding="utf-8")
     result = backend.run(f"cat {secret}", cwd=workspace, timeout=30)
@@ -169,7 +171,8 @@ def test_bwrap_backend_refuses_outside_hardlink(tmp_path) -> None:
     workspace = tmp_path / "ws"
     workspace.mkdir()
     backend = BwrapBackend()
-    assert backend.available()
+    if not backend.available():
+        pytest.skip("bwrap not available on this host")
     secret = tmp_path / "outside-secret.txt"
     secret.write_text("bwrap-secret-marker", encoding="utf-8")
     os.link(secret, workspace / "hard-out.txt")
@@ -205,6 +208,8 @@ def test_select_backend_prefers_container(monkeypatch) -> None:
 
 
 def test_select_backend_falls_back_to_bwrap(monkeypatch) -> None:
+    if not BwrapBackend().available():
+        pytest.skip("bwrap not available on this host")
     _patch_which(monkeypatch, set())
     backend = select_backend()
     assert isinstance(backend, BwrapBackend)
@@ -290,17 +295,22 @@ def test_selftest_leg_fails_when_secret_env_leaks(monkeypatch) -> None:
 
 
 def test_selftest_leg_live_on_this_host() -> None:
-    """The real leg: bwrap on this host, filesystem-only, so the
-    egress assertion is skipped and the leg passes on the other
-    three."""
+    """Exercise the real sandbox selftest leg against whichever backend
+    is actually available on this host."""
+    backend = select_backend()
+    if backend is None:
+        pytest.skip("no sandbox backend available on this host")
     ctx = _Context(python=sys.executable)
     try:
         result = _leg_sandbox(ctx)
     finally:
         ctx.cleanup()
     assert result.status == "PASS", result.detail
-    assert "bwrap" in result.detail
-    assert "filesystem isolation only" in result.detail
+    assert backend.name in result.detail
+    if backend.network_isolated:
+        assert "network isolated" in result.detail
+    else:
+        assert "filesystem isolation only" in result.detail
 
 
 def test_selftest_leg_skips_with_no_backend(monkeypatch) -> None:

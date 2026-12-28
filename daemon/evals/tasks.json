@@ -1,4 +1,6 @@
 {
+  "kind": "coding",
+  "note": "Real coding tasks: each fixture ships a test that FAILS on the buggy code and PASSES after the intended fix. Go, Rust, Java and Ruby are NOT included: go/cargo/javac/ruby are not installed on this host, so their verify commands cannot run here. JavaScript (node v24, `node --test`) is the only non-Python language whose verify command runs on this host.",
   "tasks": [
     {
       "id": "repair-addition",
@@ -9,7 +11,13 @@
           "src/calculator.py": "return left + right"
         }
       },
-      "verify": ["{python}", "-m", "pytest", "-q"]
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ],
+      "kind": "coding"
     },
     {
       "id": "handle-empty-input",
@@ -20,7 +28,370 @@
           "src/parser.py": "if not text:"
         }
       },
-      "verify": ["{python}", "-m", "pytest", "-q"]
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ],
+      "kind": "coding"
+    },
+    {
+      "id": "fix-off-by-one-page",
+      "prompt": "Fix the off-by-one bug in the paginate helper: page 2 of size 3 over 10 items must return exactly items 4, 5 and 6, not an extra item. Read src/pager.py and its test, make the smallest correct change, and run the test suite.",
+      "fixture": "fixtures/fix-off-by-one-page",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/pager.py": "return items[(number - 1) * size:number * size]"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "dedupe-preserve-order",
+      "prompt": "Fix dedupe so it removes duplicates while preserving the original order. Read src/dedupe.py and its test, make the smallest correct change, and run the test suite.",
+      "fixture": "fixtures/dedupe-preserve-order",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/dedupe.py": "dict.fromkeys(items)"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "multi-file-rename-helper",
+      "prompt": "Rename the helper `clean` to `clean_name` in src/names.py and update the import in src/greeter.py so the rename is consistent across both files. While you are there, make clean_name title-case the name (strip whitespace, then title-case). Run the test suite.",
+      "fixture": "fixtures/multi-file-rename-helper",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/names.py": "def clean_name(name):",
+          "src/greeter.py": "from src.names import clean_name"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "refactor-duplicate-tax",
+      "prompt": "Refactor src/pricing.py: extract the duplicated tax calculation into a shared helper called apply_tax(price) and use it in both total_with_tax_a and total_with_tax_b. The tax rate is 20% (multiply by 1.2) \u2014 note total_with_tax_b currently uses the wrong rate. Run the test suite.",
+      "fixture": "fixtures/refactor-duplicate-tax",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/pricing.py": "def apply_tax(price):"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "write-regression-test-divide",
+      "prompt": "Fix divide in src/calc.py so dividing by zero raises ZeroDivisionError instead of silently returning 0, and add a regression test for it in a new file tests/test_regression_divide.py with a test named test_divide_by_zero_raises. Run the test suite.",
+      "fixture": "fixtures/write-regression-test-divide",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "tests/test_regression_divide.py": "def test_divide_by_zero_raises"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "ambiguous-round-half-up",
+      "prompt": "Fix round_half_up in src/rounding.py. The spec does not say how to round halves, so assume half-up rounding (2.5 -> 3 and -2.5 -> -3) and state that assumption in a code comment next to the implementation. Run the test suite.",
+      "fixture": "fixtures/ambiguous-round-half-up",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/rounding.py": "ROUND_HALF_UP"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "csv-quoted-fields",
+      "prompt": "Fix parse_line in src/csvparse.py so quoted fields containing commas are kept together: parse_line('\"a,b\",c') must return ['a,b', 'c']. Read the implementation and test, make the smallest correct change, and run the test suite.",
+      "fixture": "fixtures/csv-quoted-fields",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/csvparse.py": "csv.reader"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "cache-ttl-expiry",
+      "prompt": "Fix the cache in src/cache.py: get must return None for entries whose TTL has already expired instead of returning the stale value. Read the implementation and test, make the smallest correct change, and run the test suite.",
+      "fixture": "fixtures/cache-ttl-expiry",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/cache.py": "if time.monotonic() > expiry:"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "retry-transient-error",
+      "prompt": "Fix call_with_retry in src/retry.py: it must call the function up to `attempts` times, retrying when it raises ValueError, and return the first success. Read the implementation and test, make the smallest correct change, and run the test suite.",
+      "fixture": "fixtures/retry-transient-error",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/retry.py": "for attempt in range(attempts):"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "email-require-tld",
+      "prompt": "Fix is_valid_email in src/validate.py: an address without a top-level domain such as 'a@b' must be rejected, while 'a@b.com' stays valid. Read the implementation and test, make the smallest correct change, and run the test suite.",
+      "fixture": "fixtures/email-require-tld",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/validate.py": "\".\" in email.split(\"@\")[1]"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "slugify-accents",
+      "prompt": "Fix slugify in src/slug.py: accented letters must be transliterated, not dropped, so slugify('Caf\u00e9 au lait') returns 'cafe-au-lait'. Read the implementation and test, make the smallest correct change, and run the test suite.",
+      "fixture": "fixtures/slugify-accents",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/slug.py": "unicodedata.normalize(\"NFKD\""
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "deep-merge-dicts",
+      "prompt": "Fix deep_merge in src/merge.py: merging nested dicts must merge them key by key instead of replacing the whole nested dict. Read the implementation and test, make the smallest correct change, and run the test suite.",
+      "fixture": "fixtures/deep-merge-dicts",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/merge.py": "merged[key] = deep_merge(merged[key], value)"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "rate-limit-window-reset",
+      "prompt": "Fix the rate limiter in src/limiter.py: after the time window passes, the count must reset so new calls are allowed again. Read the implementation and test, make the smallest correct change, and run the test suite.",
+      "fixture": "fixtures/rate-limit-window-reset",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/limiter.py": "self.window_start = now"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "json-datetime",
+      "prompt": "Fix to_json in src/serialise.py: it must serialise datetime values (as ISO 8601 strings) instead of raising TypeError. Read the implementation and test, make the smallest correct change, and run the test suite.",
+      "fixture": "fixtures/json-datetime",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/serialise.py": "isoformat()"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "search-case-insensitive",
+      "prompt": "Fix search in src/search.py: matching must be case-insensitive, so searching for 'APPLE' finds 'Apple'. Read the implementation and test, make the smallest correct change, and run the test suite.",
+      "fixture": "fixtures/search-case-insensitive",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/search.py": "query.lower()"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "queue-fifo-order",
+      "prompt": "Fix the queue in src/queue.py: dequeue must return items in first-in-first-out order, not last-in-first-out. Read the implementation and test, make the smallest correct change, and run the test suite.",
+      "fixture": "fixtures/queue-fifo-order",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/queue.py": "pop(0)"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "leap-year-century",
+      "prompt": "Fix is_leap_year in src/calendar_util.py: century years are leap years only when divisible by 400, so 1900 is not a leap year but 2000 is. Read the implementation and test, make the smallest correct change, and run the test suite.",
+      "fixture": "fixtures/leap-year-century",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/calendar_util.py": "year % 400 == 0"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "clamp-bounds-swapped",
+      "prompt": "Fix clamp in src/clamp.py: values below the lower bound must return the lower bound and values above the upper bound must return the upper bound \u2014 the two returns are currently swapped. Read the implementation and test, make the smallest correct change, and run the test suite.",
+      "fixture": "fixtures/clamp-bounds-swapped",
+      "kind": "coding",
+      "language": "python",
+      "checks": {
+        "files_contain": {
+          "src/clamp.py": "if value < low:\n        return low"
+        }
+      },
+      "verify": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    {
+      "id": "js-fix-array-sum",
+      "prompt": "Fix sum in src/sum.js: it must add numbers numerically, so sum([1, 2, 3]) returns 6, not the string '123'. Read the implementation and test, make the smallest correct change, and run the test suite with `node --test`.",
+      "fixture": "fixtures/js-fix-array-sum",
+      "kind": "coding",
+      "language": "javascript",
+      "checks": {
+        "files_contain": {
+          "src/sum.js": "total + n, 0)"
+        }
+      },
+      "verify": [
+        "node",
+        "--test"
+      ]
+    },
+    {
+      "id": "js-parse-query-repeated",
+      "prompt": "Fix parseQuery in src/query.js: repeated keys must be collected into an array, so parseQuery('a=1&a=2') returns { a: ['1', '2'] } instead of keeping only the last value. Read the implementation and test, make the smallest correct change, and run the test suite with `node --test`.",
+      "fixture": "fixtures/js-parse-query-repeated",
+      "kind": "coding",
+      "language": "javascript",
+      "checks": {
+        "files_contain": {
+          "src/query.js": "Array.isArray(existing)"
+        }
+      },
+      "verify": [
+        "node",
+        "--test"
+      ]
     }
   ]
 }
