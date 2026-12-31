@@ -71,3 +71,30 @@ marker after 7.5 s. This checks interrupted execution, not zombie counts.
 In an earlier control run without the second rule, the compound command
 ran inside bubblewrap without prompting. The stock classifier allows this
 example. The explicit ask rules are important for reproducing this review flow.
+
+## System pytest dependency
+
+On this Debian host, `/usr/bin/python3 -m pytest` originally reported
+`No module named pytest`. As a result automatic verification failed and
+requested a further model turn. This broke the workflow token assertion
+(2300 vs 1600) and the repair test's verification assertion.
+
+Without system install privileges, I used a private mount namespace to
+provide pytest to Debian's system Python for these tests. The application
+still launched its own sandbox with network isolation. For a disposable
+Debian 13 test host with Python 3.13 and the development venv active, the
+equivalent invocation is
+
+```bash
+stage=$(mktemp -d)
+uv pip install --python /usr/bin/python3 --target "$stage" --link-mode copy pytest==9.2.0
+bwrap --bind / / --dev /dev --ro-bind "$stage" /usr/local/lib/python3.13/dist-packages -- \
+  pytest -q tests/e2e/test_full_workflow.py::test_full_workflow \
+  tests/integration/test_tier1_repair.py::test_verification_failure_triggers_repair
+```
+
+Both original tests passed unchanged.
+
+```text
+..                                                                       [100%]
+```
