@@ -1109,6 +1109,7 @@ class AgentRuntime:
                 run_typecheck=run_typecheck, timeout_s=timeout,
                 permissions=self.permissions, config=self.config)
         except Exception as exc:  # noqa: BLE001 - verification must never crash a run
+            self._verification_passed = False
             result.verification = f"verification could not run: {exc}"
             await self.ui.notice(
                 f"[daemon verification] {result.verification}", level="warn")

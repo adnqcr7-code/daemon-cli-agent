@@ -44,3 +44,17 @@ def test_service_roundtrip(tmp_path, monkeypatch):
     resumed = SessionService.open(root, receive, session_id=sid)
     assert resumed.context.session.last_user_text() == "hello 9"
     resumed.context.close()
+
+
+def test_read_only_reviewer_lifecycle(tmp_path):
+    events = []
+    service = SessionService.open(tmp_path, events.append, profile_id="demo")
+    try:
+        result = asyncio.run(service.review("Review the file structure"))
+        assert result.ok
+        assert events[0].kind == "agent-start"
+        assert events[-1].kind == "agent-end"
+        assert not events[-1].failed
+        assert not service.reviewing
+    finally:
+        service.context.close()

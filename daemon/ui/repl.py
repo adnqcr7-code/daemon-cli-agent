@@ -21,6 +21,7 @@ from ..context import DaemonContext, attach_mcp_tools, skill_loader
 from ..errors import DaemonError
 from ..log import describe_exception, get_logger
 from ..research import ResearchAgent
+from ..service import SessionService
 from ..tools.git import git as git_run
 from .render import Renderer
 from .themes import ARCHIVE, get_theme
@@ -123,11 +124,15 @@ class Repl:
         # broker gate. None until /plan runs.
         self._active_plan_id: str | None = None
         self._loop = asyncio.new_event_loop()
-        self.runtime = ctx.build_runtime(ui=renderer,
-                                         extra_context=self._context_chain)
+        self._bind_service()
         self._prompt = self._build_prompt()
 
     # ------------------------------------------------------------- lifecycle
+
+    def _bind_service(self):
+        self.service = SessionService.terminal(
+            self.ctx, self.renderer, extra_context=self._context_chain)
+        self.runtime = self.service.runtime
 
     def start(self) -> None:
         asyncio.set_event_loop(self._loop)
@@ -393,8 +398,7 @@ class Repl:
                 return
             if hook.additional_context:
                 text = text + "\n\n[hook context] " + hook.additional_context
-            from ..service import SessionService
-            result = await SessionService(self.ctx, runtime=self.runtime).send(text)
+            result = await self.service.send(text)
             if result.interrupted:
                 self.renderer.line("warn", "run interrupted")
             elif result.files_changed:
@@ -499,8 +503,7 @@ class Repl:
         self.ctx.model = match
         self.ctx.session.meta.model = match.model_id
         self.ctx.session.meta.provider = match.provider
-        self.runtime = self.ctx.build_runtime(
-            ui=self.renderer, extra_context=self._context_chain)
+        self._bind_service()
         self.renderer.line("success", f"model: {match.model_id}")
         return False
 
@@ -882,7 +885,6 @@ class Repl:
         return False
 
     def _cmd_undo(self, rest: str) -> bool:
-        from ..service import SessionService
         latest = self.ctx.checkpoints.latest() if self.ctx.checkpoints else None
         if latest is None:
             self.renderer.line("muted", "no checkpoints to undo")
@@ -897,7 +899,7 @@ class Repl:
             self.renderer.line("muted", "aborted")
             return False
         report = self._loop.run_until_complete(
-            SessionService(self.ctx, runtime=self.runtime).undo(latest.id))
+            self.service.undo(latest.id))
         message = f"restored {report.restored} file(s)"
         if report.deleted:
             message += f", deleted {report.deleted} created file(s)"
@@ -982,21 +984,24 @@ class Repl:
                              f"{len(_safe_load(meta.id))} messages")
             return False
         session = Session.load(rest, lock=True)
+        if session.meta.workspace != str(self.ctx.workspace) or session.meta.provider != self.ctx.model.provider:
+            session.release_lock()
+            self.renderer.line("error", "Open the original workspace and provider before resuming.")
+            return False
+        self.ctx.session.release_lock()
         self.ctx.session = session
-        self.runtime = self.ctx.build_runtime(
-            ui=self.renderer, session=session,
-            extra_context=self._context_chain)
+        self._bind_service()
         self.renderer.line("success", f"resumed {session.meta.id}")
         self.renderer.session_line(session)
         return False
 
     def _cmd_clear(self, rest: str) -> bool:
+        self.ctx.session.release_lock()
         self.ctx.session = Session(meta=SessionMeta(
             workspace=str(self.ctx.workspace),
             provider=self.ctx.model.provider,
             model=self.ctx.model.model_id))
-        self.runtime = self.ctx.build_runtime(
-            ui=self.renderer, extra_context=self._context_chain)
+        self._bind_service()
         self.renderer.line("success", "fresh session started")
         return False
 

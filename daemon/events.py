@@ -668,7 +668,7 @@ class LiveEvent:
     key identifies a tool task or pending permission. Text carries a delta,
     tool summary/output, unified diff, checkpoint id, or diagnostic.
     """
-    kind: Literal["token", "tool-start", "tool-output", "tool-end",
+    kind: Literal["agent-start", "agent-end", "token", "tool-start", "tool-output", "tool-end",
                   "permission-request", "diff", "checkpoint", "usage",
                   "notice", "done", "error"]
     text: str = ""

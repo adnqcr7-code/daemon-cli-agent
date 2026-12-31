@@ -835,12 +835,12 @@ def run(task: str | None, model: str | None, profile: str | None,
             ui = _make_renderer(config,
                                 plain=not sys.stdout.isatty())
         ctx.renderer = ui
-        runtime = ctx.build_runtime(ui=ui)
+        from .service import SessionService
+        service = SessionService.terminal(ctx, ui)
 
         async def execute():
             await attach_mcp_tools(ctx, renderer=ui)
-            from .service import SessionService
-            return await SessionService(ctx, runtime=runtime).send(task)
+            return await service.send(task)
 
         result = asyncio.run(execute())
     except DaemonError as exc:

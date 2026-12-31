@@ -386,7 +386,11 @@ async def _run_command(command: str, *, cwd: Path, timeout_s: float,
         decision = permissions.check(
             tool, {"command": check_command or command},
             mutating=True)
-        decision = permissions.resolve(decision)
+        approve = getattr(permissions, "verification_approval", None)
+        if decision.effect is Effect.ASK and approve is not None:
+            decision = await approve(decision)
+        else:
+            decision = permissions.resolve(decision)
         if decision.effect is not Effect.ALLOW:
             reasons = "; ".join(decision.reasons) or decision.effect.value
             return 126, f"verification command not permitted: {reasons}", False

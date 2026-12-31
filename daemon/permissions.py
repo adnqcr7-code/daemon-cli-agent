@@ -370,7 +370,8 @@ class PermissionEngine:
                                            mutating=mutating, network=network,
                                            level=level))
 
-        if self.review_edits and tool_name in EDIT_TOOLS and effect is Effect.ALLOW:
+        if self.review_edits and effect is Effect.ALLOW and (
+                mutating or tool_name in EDIT_TOOLS or tool_name in {"run_command", "bash_background"}):
             effect = Effect.ASK
             reasons.append("Review the proposed workspace change")
 
