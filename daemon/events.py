@@ -37,7 +37,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from .config import daemon_home
 from .log import get_logger
@@ -659,3 +659,21 @@ def replay_report(run_id: str) -> tuple[list[str], int]:
         return lines, 1
     lines.append("identical")
     return lines, 0
+
+
+@dataclass(frozen=True)
+class LiveEvent:
+    """Ephemeral turn notification. Never write token deltas to the audit log.
+
+    key identifies a tool task or pending permission. Text carries a delta,
+    tool summary/output, unified diff, checkpoint id, or diagnostic.
+    """
+    kind: Literal["token", "tool-start", "tool-output", "tool-end",
+                  "permission-request", "diff", "checkpoint", "usage",
+                  "notice", "done", "error"]
+    text: str = ""
+    name: str = ""
+    key: int = 0
+    failed: bool = False
+    tokens: int = 0
+    cost: float | None = None

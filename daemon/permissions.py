@@ -226,6 +226,7 @@ class PermissionEngine:
         self.workspace_root = Path(workspace_root).resolve()
         self.approver = approver
         self.assume_yes = assume_yes
+        self.review_edits = False
         if mode not in MODES:
             raise ValueError(
                 f"unknown permission mode {mode!r}; expected one of {MODES}")
@@ -368,6 +369,10 @@ class PermissionEngine:
                       self._default_effect(tool_name, read_only=read_only,
                                            mutating=mutating, network=network,
                                            level=level))
+
+        if self.review_edits and tool_name in EDIT_TOOLS and effect is Effect.ALLOW:
+            effect = Effect.ASK
+            reasons.append("Review the proposed workspace change")
 
         effect, mode_reason = self._apply_mode(
             effect, tool_name, read_only=read_only, mutating=mutating,

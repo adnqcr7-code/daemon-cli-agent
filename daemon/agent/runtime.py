@@ -335,7 +335,11 @@ class AgentRuntime:
         async def _timed_create(*args, **kwargs):
             started = time.perf_counter()
             try:
-                return await original_create(*args, **kwargs)
+                snapshot = await original_create(*args, **kwargs)
+                notify = getattr(self.ui, "checkpoint", None)
+                if notify:
+                    notify(snapshot.id)
+                return snapshot
             finally:
                 manager._daemon_ckpt_time_s = getattr(
                     manager, "_daemon_ckpt_time_s", 0.0
@@ -926,6 +930,7 @@ class AgentRuntime:
             message = (f"Blocked by PreToolUse hook: "
                        f"{hook_result.message or 'no reason given'}")
             await self.ui.notice(message, level="warn")
+            await self.ui.tool_end(call.name, ToolOutput(content=message, is_error=True))
             return ToolResult(tool_call_id=call.id, tool_name=call.name,
                               content=message, is_error=True)
         decision = self.permissions.check(
@@ -959,6 +964,7 @@ class AgentRuntime:
                                          is_error=True)
             self.reflex.record_tool_result(call.name, call.arguments,
                                            message, is_error=True)
+            await self.ui.tool_end(call.name, ToolOutput(content=message, is_error=True))
             return ToolResult(tool_call_id=call.id, tool_name=call.name,
                               content=message, is_error=True)
         # Event kernel: the call is about to happen (a denied call

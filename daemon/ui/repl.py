@@ -393,7 +393,8 @@ class Repl:
                 return
             if hook.additional_context:
                 text = text + "\n\n[hook context] " + hook.additional_context
-            result = await self.runtime.run(text)
+            from ..service import SessionService
+            result = await SessionService(self.ctx, runtime=self.runtime).send(text)
             if result.interrupted:
                 self.renderer.line("warn", "run interrupted")
             elif result.files_changed:
@@ -881,6 +882,7 @@ class Repl:
         return False
 
     def _cmd_undo(self, rest: str) -> bool:
+        from ..service import SessionService
         latest = self.ctx.checkpoints.latest() if self.ctx.checkpoints else None
         if latest is None:
             self.renderer.line("muted", "no checkpoints to undo")
@@ -895,7 +897,7 @@ class Repl:
             self.renderer.line("muted", "aborted")
             return False
         report = self._loop.run_until_complete(
-            self.ctx.checkpoints.restore_report(latest.id))
+            SessionService(self.ctx, runtime=self.runtime).undo(latest.id))
         message = f"restored {report.restored} file(s)"
         if report.deleted:
             message += f", deleted {report.deleted} created file(s)"
