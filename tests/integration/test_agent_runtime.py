@@ -339,3 +339,59 @@ def test_tool_output_injection_is_flagged(mock_openai, workspace):
     content = tool_message.tool_results[0].content
     assert "daemon security" in content
     assert "instruction-like content" in content
+
+
+def test_session_budget_survives_reload(mock_openai, workspace, config):
+    import pytest
+
+    from daemon.errors import UsageLimitExceeded
+    from daemon.providers.types import Usage
+
+    runtime, adapter, session = _runtime(mock_openai, workspace)
+    runtime.config = config
+    config.set_user("limits.max_session_tokens", 100)
+    notices = []
+
+    async def notice(message, level):
+        notices.append(level)
+
+    runtime.ui.notice = notice
+
+    async def check():
+        await runtime._record_usage(Usage(input_tokens=80), None)
+        assert notices == ["warn"]
+        with pytest.raises(UsageLimitExceeded):
+            await runtime._record_usage(Usage(output_tokens=20), None)
+        session.save()
+        runtime.session = Session.load(session.meta.id)
+        with pytest.raises(UsageLimitExceeded):
+            await runtime.run("no request allowed")
+        assert not runtime.session.messages
+        await adapter.close()
+
+    asyncio.run(check())
+
+
+def test_cancel_keeps_partial_answer(mock_openai, workspace):
+    import pytest
+
+    from daemon.errors import Interrupted
+    from daemon.providers.types import StreamEvent
+
+    runtime, adapter, session = _runtime(mock_openai, workspace)
+
+    async def stream(request):
+        yield StreamEvent(kind="text", text="partial")
+        raise asyncio.CancelledError
+
+    adapter.chat = stream
+
+    async def check():
+        with pytest.raises(Interrupted):
+            await runtime.run("hello")
+        await adapter.close()
+
+    asyncio.run(check())
+    saved = Session.load(session.meta.id)
+    assert saved.messages[-1].text == "partial"
+    assert saved.meta.status == "interrupted"

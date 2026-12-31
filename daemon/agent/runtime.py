@@ -193,6 +193,7 @@ class AgentRuntime:
         self._cumulative_cost = 0.0
         self._active_result: RunResult | None = None
         self._cost_warned = False
+        self._tokens_warned = False
         self._session_cost_known = session_cost(session)
         self._cumulative_cost += self._session_cost_known or 0.0
         workspace_root = workspace or (
@@ -355,6 +356,7 @@ class AgentRuntime:
 
     async def run(self, user_text: str) -> RunResult:
         """One user turn -> full tool loop -> final assistant message."""
+        self._check_cost_limits()
         result = RunResult()
         started = time.perf_counter()
         # P0-3: fresh accumulators per turn (a REPL reuses the runtime).
@@ -545,7 +547,21 @@ class AgentRuntime:
                         result.text = text or ""
                         self._journal_session()
                         break
-                    results = await self._execute_calls(calls, result)
+                    try:
+                        results = await self._execute_calls(calls, result)
+                    except (asyncio.CancelledError, UsageLimitExceeded):
+                        # Never replay an unmatched call or imply that side effects
+                        # were rolled back when execution was interrupted.
+                        pending = [ToolResult(tool_call_id=c.id, tool_name=c.name,
+                                              content="Interrupted batch. Verify disk state before retrying.",
+                                              is_error=True) for c in calls]
+                        self.session.add_tool_results(pending)
+                        for item in pending:
+                            self._event("tool.result", {
+                                "tool_call_id": item.tool_call_id, "tool_name": item.tool_name,
+                                "content": item.content, "is_error": True,
+                                "truncated": False, "content_chars": len(item.content)})
+                        raise
                     self.session.add_tool_results(results)
                     self._journal_session()
                     await self._check_failure_loop()
@@ -573,6 +589,9 @@ class AgentRuntime:
                 repair_message = self.session.add_user(outcome.repair_prompt())
                 self._event("message.user",
                             message_payload(redact_safe(repair_message)))
+        except UsageLimitExceeded:
+            result.interrupted = True
+            raise
         except asyncio.CancelledError:
             result.interrupted = True
             audit("agent-interrupted", model=self.model.model_id)
@@ -699,6 +718,14 @@ class AgentRuntime:
                     tool_calls = event.tool_calls
                 elif event.kind == "usage":
                     usage = event.usage
+        except asyncio.CancelledError:
+            if text_parts:
+                partial = self.session.add_assistant("".join(text_parts))
+                self._event("message.assistant", message_payload(redact_safe(partial)))
+                self._journal_session()
+            if usage is not None:
+                await self._record_usage(usage, self._active_result, check_limits=False)
+            raise
         finally:
             # Cumulative time awaiting model responses, across turns.
             elapsed = time.perf_counter() - provider_started
@@ -1413,13 +1440,30 @@ class AgentRuntime:
                 result.cost_usd = (result.cost_usd or 0.0) + cost
             self._cumulative_cost += cost
         await self.ui.usage(usage, cost, self._cost_total())
+        if self.config:
+            cap = self.config.get("limits.max_session_tokens")
+            total = self.session.usage.total_tokens
+            if cap:
+                warning = total >= int(cap) * 0.8 and not self._tokens_warned
+                self._tokens_warned |= warning
+                await self.ui.notice(f"Session tokens: {total:,} / {int(cap):,}",
+                                     level="warn" if warning else "info")
         if check_limits:
             self._check_cost_limits()
 
     def _check_cost_limits(self) -> None:
         if self.config is None:
             return
+        cap = self.config.get("limits.max_session_tokens")
+        if cap and self.session.usage.total_tokens >= int(cap):
+            raise UsageLimitExceeded(
+                f"Session token ceiling reached ({cap}). Raise limits.max_session_tokens "
+                "before resuming or start a new session.")
+        maximum = self.config.get("limits.max_cost_usd")
         warn = self.config.get("limits.warn_cost_usd")
+        if maximum:
+            threshold = float(maximum) * 0.8
+            warn = min(float(warn), threshold) if warn else threshold
         if warn and not self._cost_warned and \
                 self._cumulative_cost >= float(warn):
             self._cost_warned = True
