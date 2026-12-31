@@ -1,7 +1,6 @@
 """Bubblewrap sandbox for shell execution (v0.5.0 §5).
 
-Opt-in via config ``sandbox.shell`` (default OFF - it stays opt-in
-until it has survived real use). When enabled on Linux with a working
+Enabled by default via config ``sandbox.shell``. When enabled on Linux with a working
 bubblewrap, shell commands run inside bwrap:
 
 - the root is a FRESH tmpfs: nothing from the host filesystem exists
@@ -179,9 +178,7 @@ def sandbox_status(config=None) -> SandboxStatus:
 # Rules:
 # * ``--no-shell`` wins over everything: the shell tool is disabled
 #   even when a backend is present.
-# * When ``sandbox.shell`` is NOT requested (the default), the shell
-#   tool runs as before — unsandboxed is the documented default, not
-#   a silent fallback — so this policy changes nothing for it.
+# * The user may explicitly disable isolation with sandbox.shell=false.
 # * When ``sandbox.shell`` IS requested and no backend is available,
 #   the shell tool is DISABLED unless the user explicitly opted in
 #   to unsandboxed execution (``--allow-unsandboxed-shell`` or
@@ -197,8 +194,8 @@ def sandbox_status(config=None) -> SandboxStatus:
 # wording stable: tests, the shell-tool refusal and doctor all
 # point at the same two opt-ins.
 UNSANDBOXED_WARNING = (
-    "WARNING: sandboxing unavailable — shell execution will run "
-    "unsandboxed; pass --allow-unsandboxed-shell or set "
+    "WARNING: sandboxing unavailable — shell execution requires explicit "
+    "unsandboxed consent; pass --allow-unsandboxed-shell or set "
     "DAEMON_ALLOW_UNSANDBOXED=1 to proceed, or --no-shell to "
     "disable the shell tool."
 )
@@ -285,7 +282,7 @@ def resolve_shell_policy(config=None, *, allow_unsandboxed: bool = False,
             shell_enabled=True, allow_unsandboxed=opted_in,
             no_shell=False,
             reason="sandbox.shell is not enabled; shell runs "
-                   "unsandboxed (documented default)")
+                   "unsandboxed (sandbox disabled)")
     if backend_available:
         return ShellPolicy(
             backend_name=backend_name,
@@ -468,7 +465,15 @@ def plan_for(config, workspace: Path) -> SandboxPlan | None:
     """
     if config is None:
         return None
+    # Every process launched by a configured session, including automatic
+    # verification and linters, must respect the same startup decision.
+    policy = getattr(config, "shell_policy", None)
+    if policy is not None and not policy.shell_enabled:
+        raise SandboxError(policy.refusal)
     status = sandbox_status(config)
+    if (policy is not None and policy.sandbox_requested
+            and not policy.allow_unsandboxed and not status.active):
+        raise SandboxError("Shell sandbox became unavailable. Run daemon doctor.")
     if status.level == "off":
         return None
     if status.level == "unavailable":

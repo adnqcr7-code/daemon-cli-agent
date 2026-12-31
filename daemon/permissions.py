@@ -235,7 +235,7 @@ class PermissionEngine:
         # run (library use, verify-only callers) - then decisions are
         # audit-logged only, as before. Set by the runtime at run()
         # start; the engine itself never invents one.
-        self.run_id = run_id
+        self._run_id = run_id
         # Session grants: decision key -> (effect, expires_at | None).
         self.session_overrides: dict[str, tuple[Effect, float | None]] = {}
         self.session_grant_ttl_minutes = session_grant_ttl_minutes
@@ -253,6 +253,16 @@ class PermissionEngine:
             self._load_grant_state()
 
     # ------------------------------------------------------------------ API
+
+    @property
+    def run_id(self) -> str | None:
+        return self._run_id
+
+    @run_id.setter
+    def run_id(self, value: str | None) -> None:
+        if value != self._run_id:
+            self.session_overrides.clear()
+            self._run_id = value
 
     def set_mode(self, mode: str) -> str:
         """Switch permission mode; returns the new mode."""
@@ -383,13 +393,9 @@ class PermissionEngine:
         """Resolve an ASK decision into ALLOW/DENY via the approver."""
         if decision.effect is not Effect.ASK:
             return decision
-        # Mode auto-approval (check() normally converts these already;
-        # this covers ASK decisions built elsewhere). plan.execute is
-        # exempt: bypass never substitutes for plan approval.
-        if decision.tool != "plan.execute" and (
-                self.mode == "bypass"
-                or (self.mode == "accept-edits"
-                    and decision.tool in EDIT_TOOLS)):
+        # check() already applied accept-edits with the workspace boundary.
+        # Never auto-approve a remaining outside-workspace ASK here.
+        if decision.tool != "plan.execute" and self.mode == "bypass":
             decision.effect = Effect.ALLOW
             audit("permission-mode-allow", tool=decision.tool,
                   detail=decision.summary, mode=self.mode)
@@ -754,12 +760,16 @@ class PermissionEngine:
             return Effect.DENY
         if level == "ask":
             return Effect.ASK
-        if read_only:
-            return Effect.ALLOW
         if network:
             return Effect.ASK
         if mutating:
-            return Effect.ALLOW  # in-workspace writes are checkpointed
+            # Workspace edits have explicit rules. A new mutating tool
+            # does not inherit those checkpoint guarantees.
+            if tool_name == "run_command" and level == "allow":
+                return Effect.ALLOW
+            return Effect.ASK
+        if read_only:
+            return Effect.ALLOW
         return Effect.ASK
 
 
@@ -942,7 +952,7 @@ def _rule_from_config(raw: dict[str, Any], origin: str) -> Rule:
 
 
 _COMMAND_TOOLS = frozenset({
-    "run_command", "run_tests", "git_commit", "git_create_branch",
+    "run_command", "bash_background", "run_tests", "git_commit", "git_create_branch",
     "git_rollback", "format_code",
 })
 
@@ -986,7 +996,7 @@ def _inside(root: Path, path_str: str, args: dict[str, Any]) -> bool:
 
 def _describe(tool_name: str, args: dict[str, Any],
               command_text: str | None) -> str:
-    if command_text is not None and tool_name in ("run_command", "run_tests"):
+    if command_text is not None and tool_name in ("run_command", "run_tests", "bash_background"):
         timeout = args.get("timeout_s", "")
         return f"Run: {command_text}" + (
             f" (timeout {timeout}s)" if timeout else "")
@@ -1004,13 +1014,7 @@ def _describe(tool_name: str, args: dict[str, Any],
 
 def _decision_key(tool_name: str, args: dict[str, Any],
                   command_text: str | None) -> str:
-    if command_text:
-        # Session-level "always allow" keyed on the command head, so
-        # `npm test -- -k x` matches `npm test`.
-        head = command_text.strip().split(" ", 3)
-        signature = " ".join(head[:3])
-        return f"{tool_name}:{signature}"
-    if tool_name.startswith("mcp_"):
-        return tool_name  # per-MCP-tool decision
-    path = args.get("path") or ""
-    return f"{tool_name}:{path}"
+    # Grant only this request, including cwd, destination and all arguments.
+    # A digest also keeps command arguments out of the persisted audit key.
+    payload = json.dumps([args, command_text], sort_keys=True, default=str)
+    return f"{tool_name}:{hashlib.sha256(payload.encode()).hexdigest()}"

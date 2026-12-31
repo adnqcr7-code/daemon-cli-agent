@@ -118,6 +118,7 @@ DEFAULTS: dict[str, Any] = {
     "limits": {
         "warn_cost_usd": 1.0,
         "max_cost_usd": None,
+        "max_session_tokens": None,
         "max_turns": 40,
         "tool_timeout_s": 120,
         "request_timeout_s": 180,
@@ -131,12 +132,8 @@ DEFAULTS: dict[str, Any] = {
         "assume_yes": False,
     },
     "sandbox": {
-        # v0.5.0 §5: run shell commands inside bubblewrap (Linux).
-        # OFF by default - opt-in until it has survived real use.
-        # When on but unavailable (no bwrap, probe fails, non-Linux),
-        # commands run unsandboxed with a loud one-time warning and
-        # doctor reports the gap; availability is probed, never faked.
-        "shell": False,
+        # Require isolation unless the user explicitly opts out.
+        "shell": True,
         # v0.9.0 §2.6: image for the container backend. Only used
         # when a container CLI is present and the image exists
         # locally - the backend never pulls: a missing image means
@@ -353,6 +350,14 @@ class Config:
                             "(%s); continuing without it", env_name, exc)
                         continue
                     _tag_env_rules(layer)
+                # A checkout must not silently opt the user out of isolation.
+                if "sandbox" in layer:
+                    sandbox = layer["sandbox"]
+                    if not isinstance(sandbox, dict) or not isinstance(
+                            sandbox.get("shell", True), bool):
+                        raise ConfigError("sandbox.shell must be true or false")
+                    if path != user_path and sandbox.get("shell") is False:
+                        sandbox.pop("shell")
                 data = _deep_merge(data, layer)
         for env_name, dotted in _ENV_OVERRIDES.items():
             raw = os.environ.get(env_name)
