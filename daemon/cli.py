@@ -85,9 +85,9 @@ def _workspace_option(func):
 
 
 def _fail(exc: DaemonError) -> None:
-    click.secho(f"error: {exc}", fg="red", err=True)
+    click.secho(f"error: {redact(str(exc))}", fg="red", err=True)
     if getattr(exc, "hint", None):
-        click.secho(f"hint: {exc.hint}", fg="yellow", err=True)
+        click.secho(f"hint: {redact(exc.hint)}", fg="yellow", err=True)
     sys.exit(exc.exit_code)
 
 
@@ -110,7 +110,17 @@ def _echo(message: str, *, color: str | None = None) -> None:
 # ---------------------------------------------------------------------------
 
 
-@click.group(invoke_without_command=True)
+class DaemonGroup(click.Group):
+    """Handle expected errors even for the installed daemon.cli:main entry point."""
+
+    def invoke(self, ctx):
+        try:
+            return super().invoke(ctx)
+        except DaemonError as exc:
+            _fail(exc)
+
+
+@click.group(cls=DaemonGroup, invoke_without_command=True)
 @click.version_option(__version__, prog_name="daemon")
 @click.option("--workspace", "-w", type=click.Path(exists=True, file_okay=False,
                                                    path_type=Path), default=None)
@@ -147,23 +157,6 @@ def _launch_repl(*, workspace: Path | None, model: str | None, theme: str | None
 
     try:
         config = Config.load(workspace or Path.cwd())
-        if check_updates and config.get("updates.check", True):
-            from .update_check import check_for_update
-
-            latest = check_for_update(__version__, daemon_home())
-            if latest:
-                click.secho(
-                    f"Update available: Daemon {latest} "
-                    f"(current version: {__version__}).",
-                    fg="yellow",
-                )
-                click.echo(
-                    "Update with `pipx upgrade daemon-agent` or "
-                    "`python -m pip install --upgrade daemon-agent` "
-                    "(wheels are also attached to "
-                    "https://github.com/adnqcr7-code/daemon-cli-agent/"
-                    "releases/latest)"
-                )
         renderer = _make_renderer(config, plain=plain, theme=theme)
         try:
             ctx = build_context(workspace=workspace, config=config,
@@ -196,12 +189,28 @@ def _launch_repl(*, workspace: Path | None, model: str | None, theme: str | None
                 "turn in its journal.", fg="yellow")
     except DaemonError as exc:
         _fail(exc)
+    updates: list[str] = []
+    if check_updates and not demo_mode and config.get("updates.check", True):
+        from threading import Thread
+
+        from .update_check import check_for_update
+
+        def refresh():
+            latest = check_for_update(__version__, daemon_home())
+            if latest:
+                updates.append(latest)
+
+        # Never block the first prompt or write over a live terminal.
+        Thread(target=refresh, daemon=True).start()
     try:
         if research:
             run_research_repl(ctx, renderer)
         else:
             Repl(ctx, renderer, initial_prompt=initial_prompt,
                  demo_mode=demo_mode).start()
+        if updates:
+            click.secho(f"Daemon {updates[0]} available · pipx upgrade daemon-agent",
+                        fg="yellow", err=True)
     except DaemonError as exc:
         _fail(exc)
     finally:
@@ -272,10 +281,9 @@ _INIT_CONFIG = """\
 # command = "rm -rf *"
 # effect = "deny"
 
-# Shell sandbox: off by default; set true to run shell commands
-# inside the sandbox backend (container when available, else bwrap).
+# Shell sandbox: commands are disabled when isolation is unavailable.
 # [sandbox]
-# shell = false
+# shell = true
 
 # Reflex: the kernel watches thinking and injects pre-built answers
 # for certified structural facts. Hard signals stay off.
@@ -713,6 +721,8 @@ def _run_execute_plan(plan_id: str, model: str | None, profile: str | None,
               help="Execute a stored plan by id (broker approval required)")
 @click.option("--yes", "assume_yes", is_flag=True,
               help="Assume-yes for permission prompts (CI/scripting)")
+@click.option("--answer-only", is_flag=True,
+              help="Print only the final answer to stdout (no tool output).")
 @click.option("--json", "as_json", is_flag=True, help="Structured output")
 @click.option("--worktree", is_flag=True,
               help="Run in an isolated git worktree on a daemon/<task> branch")
@@ -731,13 +741,22 @@ def run(task: str | None, model: str | None, profile: str | None,
         plan_create: bool = False,
         plan_execute: str | None = None,
         allow_unsandboxed_shell: bool = False,
-        no_shell: bool = False) -> None:
-    """Run one task non-interactively, then exit."""
+        no_shell: bool = False, answer_only: bool = False) -> None:
+    """Run one task non-interactively. Use TASK '-' to read stdin.
+
+    Exit 0 on completion, 2 for usage/config errors, 3 for credentials,
+    4 for provider errors, 10 for budget limits and 130 on interruption.
+    """
     from .context import attach_mcp_tools, build_context
 
     if allow_unsandboxed_shell and no_shell:
         raise click.UsageError(
             "--allow-unsandboxed-shell and --no-shell cannot be combined.")
+
+    if answer_only and (as_json or plan_create or plan_execute is not None):
+        raise click.UsageError("--answer-only cannot be combined with JSON or plan modes.")
+    if task == "-":
+        task = sys.stdin.read().strip()
 
     if provider is not None:
         if provider != "demo":
@@ -792,11 +811,12 @@ def run(task: str | None, model: str | None, profile: str | None,
         except DaemonError as exc:
             _fail(exc)
         workspace = worktree_info.path
-        if not as_json:
+        if not (as_json or answer_only):
             _echo(f"worktree: {worktree_info.path} "
                   f"(branch {worktree_info.branch})", color="cyan")
-    config = Config.load(workspace)
+    ctx = None
     try:
+        config = Config.load(workspace or Path.cwd())
         ctx = build_context(workspace=workspace, config=config,
                             interactive=False, assume_yes=assume_yes,
                             model_id=model, profile_id=profile,
@@ -806,25 +826,31 @@ def run(task: str | None, model: str | None, profile: str | None,
 
         if ctx.model is not None and ctx.model.provider == "demo" \
                 and not as_json:
-            _echo("demo provider: SCRIPTED demonstration - not a real "
-                  "model, no network, no API key. It reads one named file "
-                  "and proposes a minimal edit through the real "
-                  "permission/checkpoint path.", color="yellow")
+            click.secho("demo provider: SCRIPTED demonstration - not a real "
+                        "model, no network, no API key.", fg="yellow", err=answer_only)
 
-        if as_json:
+        if as_json or answer_only:
             ui = AgentUI()  # silent: --json emits machine-readable output only
         else:
             ui = _make_renderer(config,
                                 plain=not sys.stdout.isatty())
         ctx.renderer = ui
         runtime = ctx.build_runtime(ui=ui)
-        asyncio.run(attach_mcp_tools(ctx, renderer=ui))
-        result = asyncio.run(runtime.run(task))
+
+        async def execute():
+            await attach_mcp_tools(ctx, renderer=ui)
+            return await runtime.run(task)
+
+        result = asyncio.run(execute())
     except DaemonError as exc:
         if as_json:
-            click.echo(json.dumps({"ok": False, "error": str(exc)}))
+            click.echo(json.dumps({"ok": False, "error": redact(str(exc)),
+                                   "hint": redact(exc.hint or "")}))
             sys.exit(exc.exit_code)
         _fail(exc)
+    finally:
+        if ctx is not None:
+            ctx.close()
     if as_json:
         click.echo(json.dumps({
             "ok": not result.interrupted,
@@ -846,6 +872,8 @@ def run(task: str | None, model: str | None, profile: str | None,
                           "branch": worktree_info.branch}
                          if worktree_info else None),
         }, indent=2))
+    elif answer_only:
+        click.echo(result.text)
     else:
         # the streamed text was already printed live by the renderer;
         # only files/verification summary is added here
@@ -856,9 +884,8 @@ def run(task: str | None, model: str | None, profile: str | None,
                   f"(branch {worktree_info.branch}) - review it, merge it, "
                   "or remove it with `daemon worktree remove "
                   f"{worktree_info.slug}`", color="cyan")
-        if result.interrupted:
-            sys.exit(130)
-    ctx.close()
+    if result.interrupted:
+        sys.exit(130)
 
 
 @main.command()
@@ -2056,15 +2083,14 @@ def config_list() -> None:
 
 
 @main.command()
-@click.option("--net", is_flag=True, help="Probe provider endpoints")
+@click.option("--net", is_flag=True, help="Test model listing with the active profile (all if none active)")
 @click.option("--fix", is_flag=True, help="Attempt safe repairs")
 @_workspace_option
 def doctor(net: bool, fix: bool, workspace: Path | None) -> None:
     """Diagnose the installation and environment."""
     from .doctor import run_doctor
 
-    setup_logging(daemon_home())
-    config = Config.load(workspace)
+    config = Config.load(workspace or Path.cwd())
     report = run_doctor(config, workspace or Path.cwd(), network=net, fix=fix)
     colours = {"ok": "green", "warn": "yellow", "fail": "red", "info": "cyan"}
     icons = {"ok": "[ok]", "warn": "[!!]", "fail": "[XX]", "info": "[--]"}

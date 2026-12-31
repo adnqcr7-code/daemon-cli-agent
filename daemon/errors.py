@@ -23,6 +23,9 @@ class ConfigError(DaemonError):
 
     exit_code = 2
 
+    def __init__(self, message: str, *, hint: str | None = None) -> None:
+        super().__init__(message, hint=hint or "Check the file shown, or locate it with daemon config path.")
+
 
 class AuthError(DaemonError):
     """Credential problems: missing, invalid, revoked or ambiguous."""
@@ -44,6 +47,13 @@ class ProviderError(DaemonError):
         retryable: bool = False,
         hint: str | None = None,
     ) -> None:
+        if status in (401, 403):
+            message = f"Provider rejected credentials or access (HTTP {status})."
+            hint = "Check the active profile with daemon auth test."
+        elif status == 429 and "quota" not in (hint or "").lower():
+            hint = "Wait for the rate limit to reset or choose another model with daemon models list."
+        elif status is None and retryable and not hint:
+            hint = "Check connectivity and provider response with daemon doctor --net."
         super().__init__(message, hint=hint)
         self.provider = provider
         self.status = status

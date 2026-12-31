@@ -13,7 +13,6 @@ from pathlib import Path
 
 from .config import Config, daemon_home
 from .errors import DaemonError
-from .http_client import async_client
 from .log import get_logger
 
 _logger = get_logger("doctor")
@@ -49,6 +48,10 @@ def run_doctor(config: Config, workspace: Path, *,
                network: bool = False, fix: bool = False) -> Report:
     report = Report()
     _check_python(report)
+    paths = [str(path) for path in (config.user_path, config.project_path)
+             if path and path.is_file()]
+    report.add(_OK if paths else _INFO, "config",
+               "parsed " + ", ".join(paths) if paths else "no user/project file, defaults available")
     _check_terminal(report)
     _check_home(report, fix)
     _check_audit_log(report)
@@ -94,9 +97,10 @@ def _check_home(report: Report, fix: bool) -> Path:
     home = daemon_home()
     try:
         home.mkdir(parents=True, exist_ok=True)
-        probe = home / ".doctor-probe"
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink()
+        from tempfile import NamedTemporaryFile
+
+        with NamedTemporaryFile(dir=home) as probe:
+            probe.write(b"ok")
         report.add(_OK, "daemon home", str(home))
     except OSError as exc:
         report.add(_FAIL, "daemon home",
@@ -195,10 +199,8 @@ def _check_profiles(report: Report) -> None:
         active = auth.store.active()
         for profile in profiles:
             marker = " [active]" if active and profile.id == active.id else ""
-            endpoint = f" -> {profile.endpoint}" if profile.endpoint else ""
-            source = f" (env ${profile.env_var})" if profile.env_var else ""
-            report.add(_OK, f"profile {profile.provider}",
-                       f"{profile.id}{marker}{source}{endpoint}")
+            report.add(_INFO, f"profile {profile.provider}",
+                       f"{profile.id}{marker} · auth unverified (daemon doctor --net)")
         if not profiles:
             report.add(_WARN, "profiles",
                        "none configured - run 'daemon auth add'")
@@ -225,7 +227,7 @@ def _check_sandbox(report: Report, config: Config) -> None:
     status = sandbox_status(config)
     if status.level == "off":
         report.add(_INFO, "shell sandbox",
-                   "off (opt-in: sandbox.shell=true, Linux/bubblewrap)")
+                   "off (sandbox.shell=false, unsandboxed)")
     elif status.level == "full":
         report.add(_OK, "shell sandbox",
                    "enabled - bubblewrap filesystem + network "
@@ -236,8 +238,7 @@ def _check_sandbox(report: Report, config: Config) -> None:
                    f"{status.reason}")
     else:
         report.add(_WARN, "shell sandbox",
-                   f"enabled but UNAVAILABLE: {status.reason} - shell "
-                   "commands run UNSANDBOXED")
+                   f"enabled but UNAVAILABLE: {status.reason}")
     # The §2.6 backend selection (what the selftest probe uses):
     # container when available -> bwrap -> none.
     backend = select_backend(config)
@@ -265,14 +266,14 @@ def _check_sandbox(report: Report, config: Config) -> None:
                    "--allow-unsandboxed-shell or set "
                    "DAEMON_ALLOW_UNSANDBOXED=1 to run unsandboxed, "
                    "or --no-shell to disable the shell tool")
-    elif policy.sandbox_requested:
+    elif policy.sandbox_requested and policy.backend_available:
         report.add(_OK, "shell tool",
                    f"enabled - sandboxed via {policy.backend_name} "
                    f"({policy.sandbox_level} isolation)")
     else:
         report.add(_INFO, "shell tool",
-                   "enabled - unsandboxed (sandbox.shell is not "
-                   "enabled; set sandbox.shell=true to sandbox it)")
+                   "enabled - unsandboxed by explicit override" if policy.sandbox_requested
+                   else "enabled - unsandboxed (sandbox.shell=false)")
     report.add(_INFO, "command classifier",
                f"{classifier_mode()} - unknown commands are treated "
                "as ask (fail closed)")
@@ -286,6 +287,7 @@ def _check_models(report: Report) -> None:
         auth = AuthManager()
         active = auth.store.active()
         if active is None:
+            auth.close()
             return
         registry = ModelRegistry(daemon_home())
         models = registry.cached(active.id)
@@ -371,47 +373,56 @@ def _check_mcp(report: Report, config: Config) -> None:
     if not servers:
         report.add(_INFO, "mcp", "no servers configured")
         return
+    if not isinstance(servers, dict):
+        report.add(_FAIL, "mcp", "expected a table of servers")
+        return
     for server_id, entry in servers.items():
-        trusted = "trusted" if entry.get("trusted") else "UNREVIEWED"
+        if not isinstance(entry, dict):
+            report.add(_FAIL, f"mcp {server_id}", "invalid server table")
+            continue
+        trusted = "trusted" if entry.get("trusted") is True else "UNREVIEWED"
         enabled = "enabled" if entry.get("enabled", True) else "disabled"
-        report.add(_WARN if not entry.get("trusted") else _OK,
+        report.add(_INFO if trusted == "trusted" else _WARN,
                    f"mcp {server_id}",
-                   f"{entry.get('transport')} · {enabled} · {trusted}")
+                   f"{entry.get('transport')} · {enabled} · {trusted} · "
+                   f"not connected (daemon mcp test {server_id})")
 
 
 def _check_network(report: Report, config: Config) -> None:
+    """Probe model discovery only. Never send an inference request or echo endpoint data."""
+    from .auth.manager import AuthManager
+    from .providers.catalog import provider_by_id
+    from .providers.registry import custom_descriptor
+
     try:
-        from .auth.manager import AuthManager
-
-        auth = AuthManager()
+        auth = AuthManager(config)
+    except DaemonError:
+        report.add(_FAIL, "provider auth", "could not open credential store")
+        return
+    try:
         active = auth.store.active()
-        profiles = auth.store.profiles() if active is None else [active]
-        for profile in profiles:
-            from .providers.catalog import provider_by_id
-            from .providers.registry import custom_descriptor
-
-            descriptor = provider_by_id(profile.provider) or custom_descriptor(
-                "Custom", profile.endpoint or "")
-            url = (profile.endpoint or descriptor.base_url).rstrip("/")
-            if "{account_id}" in url or "{resource}" in url:
-                report.add(_INFO, f"net {profile.provider}",
-                           "endpoint needs account data; skipped")
-                continue
+        for profile in [active] if active else auth.store.profiles():
+            check = f"model listing {profile.provider}"
             try:
-                import httpx
+                descriptor = provider_by_id(profile.provider) or custom_descriptor(
+                    "Custom", profile.endpoint or "")
+                key = auth.store.resolve_key(profile)
+                if descriptor.requires_key and not key:
+                    report.add(_FAIL, check, "missing credential · daemon auth add")
+                    continue
+                adapter = auth.registry.create(
+                    descriptor, api_key=key, endpoint=profile.endpoint, config=config)
 
-                async def _probe() -> int:
-                    async with async_client(
-                            timeout=httpx.Timeout(10.0)) as client:
-                        response = await client.get(url)
-                        return response.status_code
+                async def probe():
+                    try:
+                        return await asyncio.wait_for(adapter.verify(), timeout=10)
+                    finally:
+                        await adapter.close()
 
-                status = asyncio.run(_probe())
-                report.add(_OK, f"net {profile.provider}",
-                           f"HTTP {status} from {url}")
-            except Exception as exc:  # noqa: BLE001
-                report.add(_FAIL, f"net {profile.provider}",
-                           f"{url} unreachable: {exc}")
+                models = asyncio.run(probe())
+                report.add(_OK if models else _WARN, check,
+                           f"{len(models)} models returned · inference access untested")
+            except Exception:
+                report.add(_FAIL, check, "model discovery failed · daemon auth test")
+    finally:
         auth.close()
-    except DaemonError as exc:
-        report.add(_WARN, "network", f"profile issue: {exc}")
