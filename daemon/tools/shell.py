@@ -86,9 +86,24 @@ async def run_shell(
         nonlocal size, total_size, total_lines, tail_size
         nonlocal live_output_abbreviated
         assert process.stdout is not None
-        async for raw in process.stdout:
-            line = raw.decode("utf-8", errors="replace").rstrip("\n")
-            chunk = line + "\n"
+        # StreamReader's line iterator raises at 64 KiB. Drain huge
+        # lines in bounded pieces, preserving UTF-8 at chunk boundaries.
+        import codecs
+
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        while True:
+            try:
+                raw = await process.stdout.readuntil(b"\n")
+            except asyncio.LimitOverrunError as exc:
+                raw = await process.stdout.readexactly(exc.consumed)
+            except asyncio.IncompleteReadError as exc:
+                raw = exc.partial
+            chunk = decoder.decode(raw, final=not raw)
+            if not chunk:
+                if raw:
+                    continue
+                break
+            line = chunk.rstrip("\n")
             total_lines += 1
             total_size += len(chunk)
             if size < _MAX_OUTPUT_CHARS:
@@ -121,14 +136,17 @@ async def run_shell(
 
     timed_out = False
     try:
-        pump = asyncio.create_task(_pump())
-        await asyncio.wait_for(asyncio.shield(_wait(process)), timeout_s)
-    except TimeoutError:
-        timed_out = True
+        async with asyncio.timeout(timeout_s):
+            await _pump()
+            await process.wait()
+    except BaseException as exc:
+        # A cancelled or failed output callback also owns the child.
+        # Kill the whole group even if its leader has already exited.
         _kill(process)
-    finally:
-        if not pump.done():
-            await asyncio.wait_for(asyncio.shield(pump), 5)
+        await process.communicate()
+        if not isinstance(exc, TimeoutError):
+            raise
+        timed_out = True
     output = "".join(collected)
     truncated = total_size > _MAX_OUTPUT_CHARS
     if truncated:
@@ -149,16 +167,12 @@ async def run_shell(
     return exit_code, output, timed_out
 
 
-async def _wait(process: asyncio.subprocess.Process) -> None:
-    await process.wait()
-
-
 def _kill(process: asyncio.subprocess.Process) -> None:
     try:
         if sys.platform.startswith("win"):
             process.kill()
         else:
-            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+            os.killpg(process.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError, OSError):
         try:
             process.kill()

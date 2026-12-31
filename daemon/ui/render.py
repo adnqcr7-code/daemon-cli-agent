@@ -69,6 +69,7 @@ class Renderer(AgentUI):
         self.diff_max_tokens = diff_max_tokens
         self.console = Console(
             file=stream or sys.stdout,
+            force_terminal=False if plain or os.getenv("DAEMON_NO_ANIM") else None,
             no_color=plain or bool(os.environ.get("NO_COLOR")),
             highlight=False,
             soft_wrap=False,
@@ -268,7 +269,9 @@ class Renderer(AgentUI):
     def fork_thinking_start(self, label: str | None = None) -> None:
         from .motion import Spinner
         self.fork_thinking_stop()
-        self._spinner = Spinner(self.console, label)
+        if self.plain:
+            return
+        self._spinner = Spinner(self.console, label, stream=self.console.file)
         self._spinner.start()
 
     def fork_thinking_stop(self) -> None:
@@ -397,7 +400,7 @@ class Renderer(AgentUI):
         self.fork_thinking_stop()
         style = self.theme.style("thinking") if thinking else None
         self.console.print(redact(delta), end="", markup=False,
-                           highlight=False, style=style)
+                           highlight=False, style=style, soft_wrap=True)
 
     async def text_done(self) -> None:
         self.console.print()
@@ -494,7 +497,8 @@ class Renderer(AgentUI):
                               ("NO" if decision.dangerous else "maybe")))
         if decision.dangerous:
             body_lines.append("DANGER      this action is destructive")
-        self.console.print(Panel("\n".join(body_lines), title=header,
+        self.fork_thinking_stop()
+        self.console.print(Panel(Text(redact("\n".join(body_lines))), title=header,
                                  border_style=self.theme.style("warn")))
         # The diff preview (§2.5): the actual unified diff the edit
         # would produce, computed without mutating anything. Shown

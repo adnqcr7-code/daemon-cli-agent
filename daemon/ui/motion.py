@@ -72,9 +72,10 @@ def write_frame(stream, body: str) -> None:
 def _cropped(console, line: Text) -> Text:
     """Crop to terminal width - 1: a wrapped spinner line leaves
     ghost rows behind that \\r can never reach back to clear."""
-    width = getattr(console, "width", None) or 80
+    # Rich reports 80 on TERM=dumb even with an explicit narrow width.
+    width = getattr(console, "_width", None) or getattr(console, "width", None) or 80
     line = line.copy()
-    line.truncate(max(10, width - 1), overflow="ellipsis")
+    line.truncate(max(0, width - 1), overflow="ellipsis")
     return line
 
 
@@ -172,15 +173,21 @@ def arrow_choose(console, options: list[str],
     if not sys.stdin.isatty():
         return None
     try:
+        import select
         import termios
         import tty
     except ImportError:  # pragma: no cover - non-POSIX
         return None
+    static = not motion_enabled() or not sys.stdout.isatty()
     selected = default
     last_frame: str | None = None
 
     def draw() -> None:
         nonlocal last_frame
+        if static:
+            print("Selected " + options[selected] + " (arrows to move, Enter to confirm, Esc to deny)",
+                  end="\r\n", flush=True)
+            return
         line = Text("  ")
         for index, option in enumerate(options):
             if index == selected:
@@ -201,22 +208,28 @@ def arrow_choose(console, options: list[str],
     old = termios.tcgetattr(fd)
     try:
         tty.setraw(fd)
-        write_frame(sys.stdout, HIDE_CURSOR)
+        if not static:
+            write_frame(sys.stdout, HIDE_CURSOR)
         draw()
         while True:
-            char = sys.stdin.read(1)
+            char = os.read(fd, 1).decode("ascii", errors="replace")
+            if not char:
+                return None
             if char in ("\r", "\n"):
                 return selected
             if char in ("\x1b", "\x03"):  # esc / ctrl-c
                 # arrow keys arrive as ESC [ C/D
                 if char == "\x1b":
-                    peek = sys.stdin.read(1)
-                    if peek == "[":
-                        direction = sys.stdin.read(1)
+                    if not select.select([fd], [], [], 0.08)[0]:
+                        return None
+                    if os.read(fd, 1) == b"[" and select.select([fd], [], [], 0.08)[0]:
+                        direction = os.read(fd, 1).decode("ascii", errors="replace")
                         if direction == "C":
                             selected = (selected + 1) % len(options)
                         elif direction == "D":
                             selected = (selected - 1) % len(options)
+                        else:
+                            return None
                         draw()
                         continue
                 return None
@@ -231,4 +244,5 @@ def arrow_choose(console, options: list[str],
             draw()
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
-        write_frame(sys.stdout, SHOW_CURSOR + "\r" + CLEAR_EOL)
+        if not static:
+            write_frame(sys.stdout, SHOW_CURSOR + "\r" + CLEAR_EOL)

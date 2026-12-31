@@ -9,6 +9,9 @@ turn cleanly (checkpoints and session state survive), Ctrl+D exits.
 from __future__ import annotations
 
 import asyncio
+import os
+import sys
+from contextlib import contextmanager
 
 from ..agent.orchestration import Orchestrator, SubagentSpec
 from ..agent.planner import TaskTracker
@@ -61,6 +64,44 @@ SLASH_COMMANDS = {
     "/bashes": "list background shell tasks",
     "/agent": "run a custom agent: /agent <name> <task>",
 }
+
+
+@contextmanager
+def _interrupt_keys(loop, task):
+    """Read only while the loop is running. Synchronous approval prompts
+    have exclusive access and no reader can outlive the turn.
+    """
+    if os.name != "posix" or not sys.stdin.isatty():
+        yield
+        return
+    import select
+    import termios
+
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    mode = termios.tcgetattr(fd)
+    # Deliver Ctrl-C as a byte so it cannot unwind a coroutine between
+    # creating its subprocess and installing cleanup.
+    mode[3] &= ~(termios.ICANON | termios.ECHO | termios.ISIG)
+    mode[6][termios.VMIN] = 1
+    mode[6][termios.VTIME] = 0
+
+    def read_key():
+        # A synchronous permission chooser may have consumed this byte.
+        if task.done() or not select.select([fd], [], [], 0)[0]:
+            return
+        data = os.read(fd, 128)
+        if not data or b"\x03" in data or b"\x1b" in data:
+            loop.remove_reader(fd)
+            task.cancel()
+
+    try:
+        termios.tcsetattr(fd, termios.TCSANOW, mode)
+        loop.add_reader(fd, read_key)
+        yield
+    finally:
+        loop.remove_reader(fd)
+        termios.tcsetattr(fd, termios.TCSANOW, old)
 
 
 class Repl:
@@ -191,6 +232,8 @@ class Repl:
     # ----------------------------------------------------------------- input
 
     def _build_prompt(self):
+        if not sys.stdin.isatty() or not sys.stdout.isatty() or os.getenv("DAEMON_NO_ANIM"):
+            return None
         try:
             from prompt_toolkit import PromptSession
             from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
@@ -279,9 +322,10 @@ class Repl:
         task = self._loop.create_task(self._run_turn(expanded))
         self._start_queue_reader()
         try:
-            self._loop.run_until_complete(task)
+            with _interrupt_keys(self._loop, task):
+                self._loop.run_until_complete(task)
             self.renderer.fork_merge()
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, asyncio.CancelledError):
             task.cancel()
             self._drain(task)
             self.renderer.line("warn", "^C interrupted (checkpoint state kept)")
@@ -305,8 +349,8 @@ class Repl:
     # set an event, so the thread stayed alive after the turn and
     # stole the user's next line(s) from prompt_toolkit — the REPL
     # looked frozen after the first reply. One stdin owner at a time:
-    # prompt_toolkit owns it between turns, nobody reads it during a
-    # turn until the REPL goes async.
+    # prompt_toolkit owns it between turns, the loop reads interrupt
+    # keys during turns and yields to synchronous approval prompts.
     def _start_queue_reader(self) -> None:
         self._queued = getattr(self, "_queued", [])
 
