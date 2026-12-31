@@ -58,3 +58,26 @@ def test_read_only_reviewer_lifecycle(tmp_path):
         assert not service.reviewing
     finally:
         service.context.close()
+
+
+def test_child_task_streams_associate_with_their_call(tmp_path):
+    from daemon.tools import ToolOutput
+
+    events = []
+    service = SessionService.open(tmp_path, events.append, profile_id="demo")
+
+    async def call(label):
+        await service.tool_start("search_files", label)
+        await asyncio.wait_for(service.tool_line("search_files", label), 1)
+        await service.tool_end("search_files", ToolOutput(content=label))
+
+    async def go():
+        await asyncio.gather(call("one"), call("two"))
+
+    try:
+        asyncio.run(go())
+        assert len({event.key for event in events}) == 2
+        for label in ("one", "two"):
+            assert len({e.key for e in events if e.text == label}) == 1
+    finally:
+        service.context.close()

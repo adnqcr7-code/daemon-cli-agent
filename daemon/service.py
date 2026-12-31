@@ -5,6 +5,7 @@ frontends schedule answer/cancel via loop.call_soon_threadsafe.
 """
 
 import asyncio
+from contextvars import ContextVar
 from pathlib import Path
 
 from .agent.runtime import AgentUI
@@ -13,6 +14,10 @@ from .context import build_context
 from .errors import AuthError, DaemonError
 from .events import LiveEvent
 from .security import redact
+
+# asyncio.wait_for schedules tool execution in a child task. Context follows
+# that task, unlike id(current_task()), and separates concurrent reads.
+_tool_key = ContextVar("tool_key", default=0)
 
 
 class SessionService(AgentUI):
@@ -176,10 +181,12 @@ class SessionService(AgentUI):
             self.emit(LiveEvent("notice", redact(message), failed=level == "warn"))
 
     async def tool_start(self, name, summary):
-        self.emit(LiveEvent("tool-start", redact(summary), name, id(asyncio.current_task())))
+        self.serial += 1
+        _tool_key.set(self.serial)
+        self.emit(LiveEvent("tool-start", redact(summary), name, self.serial))
 
     async def tool_line(self, tool, line):
-        self.emit(LiveEvent("tool-output", redact(line), tool, id(asyncio.current_task())))
+        self.emit(LiveEvent("tool-output", redact(line), tool, _tool_key.get()))
 
     async def tool_end(self, name, output):
         self.failed_tool |= output.is_error
@@ -188,7 +195,7 @@ class SessionService(AgentUI):
                 "tool-end",
                 redact(output.display or output.content),
                 name,
-                id(asyncio.current_task()),
+                _tool_key.get(),
                 output.is_error,
             )
         )

@@ -270,8 +270,7 @@ def build_context(
         workspace, rules=rules,
         approver=(renderer.approve if renderer is not None and interactive
                   else None),
-        assume_yes=assume_yes or bool(config.get("permissions.assume_yes")
-                                      and not interactive),
+        assume_yes=assume_yes,
         session_grant_ttl_minutes=grant_ttl,
     )
 

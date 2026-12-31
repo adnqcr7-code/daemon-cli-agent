@@ -272,6 +272,8 @@ class Window(QMainWindow):
         def work():
             try:
                 result = fn()
+            except asyncio.CancelledError:
+                self.finished.emit(None, "Cancelled")
             except Exception as exc:
                 self.finished.emit(None, redact(str(exc)) or type(exc).__name__)
             else:
@@ -344,7 +346,11 @@ class Window(QMainWindow):
             self.state.setText("Stopped")
             self.chat.write("\n" + error + "\n")
             self.tabs.setCurrentIndex(0)
-            self.fork.play("error")
+            self.fork.play("idle" if "cancel" in error.lower() else "error")
+            for card, _ in self.cards.values():
+                card.setText("Stopped   " + card.text())
+            self.cards.clear()
+            self.refresh()
         elif self.kind == "opening":
             self.service = result
             ctx = result.context
@@ -599,6 +605,7 @@ class Window(QMainWindow):
                 self.service.answer, e.key, answer in (1, 2), answer == 2
             )
             self.fork.play(self.pose(e.name) if answer else "thinking")
+            self.state.setText(e.name if answer else "Denied")
 
     @staticmethod
     def pose(name):
@@ -628,10 +635,10 @@ class Window(QMainWindow):
             self.clone.hide()
             self.fork.play("error" if e.failed else "merge")
         elif e.kind == "token" and self.kind == "review":
-            self.review_text.write(e.text)
+            self.review_text.write(redact(e.text))
         elif e.kind == "token":
             self.reply += e.text
-            self.chat.write(e.text)
+            self.chat.write(redact(e.text))
         elif e.kind == "usage":
             self.meter(e.tokens, e.cost)
         elif e.kind == "diff":
@@ -652,6 +659,7 @@ class Window(QMainWindow):
                 card, t = pair
                 card.appendRow(QStandardItem(e.text))
                 if e.kind == "tool-end":
+                    self.cards.pop(e.key, None)
                     card.setText(
                         ("Failed" if e.failed else "Done")
                         + f"   {time.monotonic() - t:.2f}s   "
