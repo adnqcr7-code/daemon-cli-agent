@@ -220,3 +220,34 @@ class SessionService(AgentUI):
     def checkpoint(self, checkpoint_id):
         self.checkpoint_id = checkpoint_id
         self.emit(LiveEvent("checkpoint", checkpoint_id))
+
+
+class _ProfilePrompts:
+    """The desktop submits a complete catalog selection, never saves on failure."""
+
+    def info(self, message):
+        pass
+
+    warn = success = info
+
+    def confirm(self, question, default=False):
+        return False
+
+    def prompt_secret(self, prompt):
+        raise AuthError("Enter the provider key in Settings.")
+
+
+def add_profile(context, provider, secret):
+    """Run on the context's worker outside the asyncio event loop."""
+    from .providers.catalog import PROVIDERS
+
+    descriptor = PROVIDERS[provider]
+    if not descriptor.base_url or "{" in descriptor.base_url or provider in {"custom", "demo"}:
+        raise AuthError("Use daemon auth add for custom endpoints.")
+    if descriptor.requires_key and not secret:
+        raise AuthError("Enter the provider key in Settings.")
+    if context.auth.store.find(provider, None):
+        raise AuthError("Profile already configured. Select it in the model picker.")
+    return context.auth.add(
+        _ProfilePrompts(), provider=provider, key=secret if descriptor.requires_key else None
+    )

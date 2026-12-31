@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 from .config import Config, _atomic_write, _read_toml, toml_dumps
 from .desktop_fork import Fork
 from .security import redact
-from .service import SessionService
+from .service import SessionService, add_profile
 
 STYLE = """
 QWidget {background:#18181B;color:#efedf6;font:10pt 'DejaVu Sans'}
@@ -351,6 +351,10 @@ class Window(QMainWindow):
                 card.setText("Stopped   " + card.text())
             self.cards.clear()
             self.refresh()
+        elif self.kind == "connecting":
+            if not self.closing:
+                self.open(self.root, profile=result.id)
+                return
         elif self.kind == "opening":
             self.service = result
             ctx = result.context
@@ -487,7 +491,7 @@ class Window(QMainWindow):
             for m in self.service.context.models:
                 if m.provider != "demo":
                     model.addItem(m.model_id, m.model_id)
-        current = self.config.get("models.coding") or ""
+        current = self.config.get("models.build") or ""
         if model.findData(current) < 0:
             model.addItem(current, current)
         model.setCurrentIndex(model.findData(current))
@@ -498,19 +502,26 @@ class Window(QMainWindow):
             box.setChecked(self.config.get("desktop." + key, key == "animations"))
             form.addRow(box)
             flags[key] = box
-        form.addRow(QLabel("Theme   ·   Obsidian\nManage credentials with daemon auth add"))
+        form.addRow(QLabel("Theme   ·   Obsidian"))
+        connect = QPushButton("Add provider…")
+        connect.setEnabled(bool(self.service and self.service.context.auth))
+        connect.clicked.connect(lambda: dialog.done(2))
+        form.addRow(connect)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
-        if dialog.exec():
+        choice = dialog.exec()
+        if choice == 2:
+            self.add_provider()
+        elif choice:
             save(
                 {
                     "desktop": {k: b.isChecked() for k, b in flags.items()},
                     "limits": {"max_session_tokens": cap.value(), "max_cost_usd": price.value()},
-                    "models": {"coding": model.currentData()},
+                    "models": {"build": model.currentData()},
                 }
             )
             self.config = Config.load()
@@ -524,6 +535,52 @@ class Window(QMainWindow):
                     "limits.max_cost_usd"
                 )
                 self.meter(ctx.session.usage.total_tokens, self.service.runtime.cost_estimate())
+
+    def add_provider(self):
+        from .providers.catalog import PROVIDERS
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Verify and save provider")
+        layout = QFormLayout(dialog)
+        providers = QComboBox()
+        providers.addItem("Choose a provider", None)
+        for ident, descriptor in sorted(PROVIDERS.items()):
+            if (
+                ident not in {"demo", "custom"}
+                and descriptor.base_url
+                and "{" not in descriptor.base_url
+            ):
+                providers.addItem(
+                    descriptor.name + ("" if descriptor.requires_key else "   ·   keyless"), ident
+                )
+        layout.addRow("Provider", providers)
+        endpoint = QLabel()
+        layout.addRow("Verify at", endpoint)
+        secret = QLineEdit()
+        secret.setEchoMode(QLineEdit.EchoMode.Password)
+        layout.addRow("API key", secret)
+        vault = self.service.context.auth.vault
+        layout.addRow(QLabel("Storage   ·   " + vault.security_level))
+        if vault.warning:
+            layout.addRow(QLabel(vault.warning))
+        submit = QPushButton("Verify, save and start a new session")
+        layout.addRow(submit)
+
+        def update():
+            secret.clear()
+            choice = PROVIDERS.get(providers.currentData())
+            endpoint.setText(choice.base_url if choice else "")
+            secret.setEnabled(bool(choice and choice.requires_key))
+            submit.setEnabled(bool(choice))
+
+        providers.currentIndexChanged.connect(update)
+        submit.clicked.connect(dialog.accept)
+        update()
+        if dialog.exec():
+            provider = providers.currentData()
+            key = secret.text().strip()
+            secret.clear()
+            self.submit(lambda: add_profile(self.service.context, provider, key), "connecting")
 
     def edit(self):
         if not self.busy:
