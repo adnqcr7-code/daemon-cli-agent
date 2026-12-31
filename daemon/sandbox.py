@@ -245,24 +245,15 @@ def resolve_shell_policy(config=None, *, allow_unsandboxed: bool = False,
 
     ``allow_unsandboxed`` is the ``--allow-unsandboxed-shell`` flag;
     ``DAEMON_ALLOW_UNSANDBOXED=1`` (read here, nowhere else) counts
-    as the same explicit opt-in. Detection uses
-    :func:`sandbox_backends.select_backend` (probed, never assumed)
-    together with :func:`sandbox_status`; a backend is available
-    only when selection actually returns one.
+    as the same explicit opt-in. Shell execution uses SandboxPlan.wrap,
+    so only the live bubblewrap probe can establish availability. General
+    container discovery belongs to doctor and selftest.
     """
     sandbox_requested = bool(
         config.get("sandbox.shell", False)) if config is not None else False
     status = sandbox_status(config)
-    # Lazy import: sandbox_backends imports this module.
-    from .sandbox_backends import select_backend
-
-    try:
-        backend = select_backend(config)
-    except Exception:  # noqa: BLE001 - a broken backend probe is "none"
-        backend = None
-    backend_name = backend.name if backend is not None else None
-    backend_available = backend is not None and status.level in (
-        "filesystem", "full")
+    backend_available = status.level in ("filesystem", "full")
+    backend_name = "bwrap" if backend_available else None
     opted_in = bool(allow_unsandboxed) or _env_allows_unsandboxed()
     if no_shell:
         return ShellPolicy(
@@ -293,10 +284,7 @@ def resolve_shell_policy(config=None, *, allow_unsandboxed: bool = False,
             no_shell=False,
             reason=f"sandboxed via {backend_name} "
                    f"({status.level} isolation)")
-    if backend is None:
-        reason = "no container CLI or bubblewrap probe passed"
-    else:
-        reason = status.reason or "sandbox backend probe failed"
+    reason = status.reason or "bubblewrap probe failed"
     return ShellPolicy(
         backend_name=None, backend_available=False,
         sandbox_requested=True, sandbox_level="unavailable",

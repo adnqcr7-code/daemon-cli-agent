@@ -47,3 +47,16 @@ def test_new_mutators_and_background_jobs_require_review(tmp_path):
     assert job.effect is Effect.ASK
     assert "npm test" in job.summary
     assert not engine.resolve(job).approved
+
+
+def test_shell_startup_probes_only_actual_execution_backend(monkeypatch):
+    from daemon import sandbox, sandbox_backends
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("shell startup probed an unrelated container daemon")
+
+    monkeypatch.setattr(sandbox_backends, "select_backend", unexpected)
+    monkeypatch.setattr(sandbox, "sandbox_status", lambda config: sandbox.SandboxStatus(
+        enabled=True, level="full", reason="live wrap succeeded"))
+    policy = sandbox.resolve_shell_policy(Config.load())
+    assert policy.backend_available and policy.backend_name == "bwrap"
