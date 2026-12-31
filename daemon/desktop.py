@@ -6,13 +6,15 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFileSystemModel,
     QFormLayout,
@@ -172,6 +174,23 @@ class Window(QMainWindow):
         self.tabs.addTab(self.diff, "Changes")
         self.source = Reader()
         self.tabs.addTab(self.source, "File")
+        agents = QWidget()
+        agent_layout = QVBoxLayout(agents)
+        self.clone = Fork()
+        self.clone.setFixedSize(128, 96)
+        self.clone.hide()
+        self.task = QLabel("No active reviewer")
+        self.task.setWordWrap(True)
+        self.task.setTextFormat(Qt.TextFormat.PlainText)
+        self.brief = QLineEdit()
+        self.brief.setPlaceholderText("What should the read-only reviewer check?")
+        agent_layout.addWidget(self.clone)
+        agent_layout.addWidget(self.task)
+        agent_layout.addWidget(self.brief)
+        self.review_button = button("Run reviewer", self.review, agent_layout)
+        self.review_text = Reader()
+        agent_layout.addWidget(self.review_text, 1)
+        self.tabs.addTab(agents, "Agents")
         status = QHBoxLayout()
         body.addLayout(status)
         self.state = QLabel("Opening project", objectName="accent")
@@ -246,7 +265,8 @@ class Window(QMainWindow):
         self.busy = True
         self.kind = kind
         self.go.setEnabled(False)
-        self.stop.setEnabled(kind == "turn")
+        self.stop.setEnabled(kind in ("turn", "review"))
+        self.review_button.setEnabled(False)
         self.state.setText(kind.capitalize() + "…")
 
         def work():
@@ -277,11 +297,23 @@ class Window(QMainWindow):
         self.tree.setRootIndex(self.fs.setRootPath(str(self.root)))
         self.recent = (
             [str(self.root)]
-            + [p for p in self.config.get("desktop.recent", []) if p != str(self.root)]
+            + [
+                p
+                for p in getattr(self, "recent", self.config.get("desktop.recent", []))
+                if p != str(self.root)
+            ]
         )[:8]
         self.chat.clear()
+        self.chat.setPlaceholderText(
+            "Ask about a file, inspect a change, or resume a session.\n\nCtrl K   Commands      Ctrl O   Open project      Ctrl .   Stop"
+        )
         self.calls.clear()
         self.source.clear()
+        self.tabs.setTabText(3, "File")
+        self.task.setText("No active reviewer")
+        self.review_text.clear()
+        self.brief.clear()
+        self.profile = profile
         self.diff.clear()
         self.cards.clear()
         self.last = ""
@@ -322,6 +354,10 @@ class Window(QMainWindow):
                 + ctx.model.model_id
                 + "   ▾"
             )
+            if ctx.model.provider == "demo":
+                self.chat.setPlaceholderText(
+                    "Scripted demo  /  No model connected\n\nName an existing Python file to review a proposed docstring.\nUse daemon auth add in the terminal to connect a provider.\n\nCtrl K   Commands      Ctrl O   Open project"
+                )
             self.last = ctx.session.last_user_text() or ""
             for msg in ctx.session.messages:
                 if msg.text:
@@ -341,7 +377,10 @@ class Window(QMainWindow):
                 cursor.removeSelectedText()
                 cursor.insertMarkdown(redact(self.reply))
                 self.chat.ensureCursorVisible()
+            if result.verification:
+                self.chat.write("\n\nVerification   ·   " + redact(result.verification) + "\n")
         self.go.setEnabled(bool(self.service))
+        self.review_button.setEnabled(bool(self.service))
         self.sleep.start()
         self.prompt.setFocus()
         if self.closing:
@@ -367,7 +406,7 @@ class Window(QMainWindow):
                 self.open(root)
 
     def new(self):
-        self.open(self.root)
+        self.open(self.root, profile=self.profile)
 
     def resume(self):
         index = self.sessions.currentRow()
@@ -412,7 +451,9 @@ class Window(QMainWindow):
         if ok:
             if item in models:
                 self.open(
-                    self.root, profile="demo" if ctx.model.provider == "demo" else None, model=item
+                    self.root,
+                    profile="demo" if ctx.model.provider == "demo" else self.profile,
+                    model=item,
                 )
             else:
                 self.open(self.root, profile=item.split(" · ", 1)[1])
@@ -428,6 +469,23 @@ class Window(QMainWindow):
         cap.setSpecialValueText("Unlimited")
         cap.setValue(int(self.config.get("limits.max_session_tokens") or 0))
         form.addRow("Session token budget", cap)
+        price = QDoubleSpinBox()
+        price.setRange(0, 100000)
+        price.setDecimals(4)
+        price.setSpecialValueText("Unlimited")
+        price.setValue(float(self.config.get("limits.max_cost_usd") or 0))
+        form.addRow("Estimated cost cap (USD)", price)
+        model = QComboBox()
+        model.addItem("Automatic", "")
+        if self.service:
+            for m in self.service.context.models:
+                if m.provider != "demo":
+                    model.addItem(m.model_id, m.model_id)
+        current = self.config.get("models.coding") or ""
+        if model.findData(current) < 0:
+            model.addItem(current, current)
+        model.setCurrentIndex(model.findData(current))
+        form.addRow("Default coding model", model)
         flags = {}
         for key, label in [("animations", "Animate Fork"), ("reduced_motion", "Reduced motion")]:
             box = QCheckBox(label)
@@ -445,7 +503,8 @@ class Window(QMainWindow):
             save(
                 {
                     "desktop": {k: b.isChecked() for k, b in flags.items()},
-                    "limits": {"max_session_tokens": cap.value()},
+                    "limits": {"max_session_tokens": cap.value(), "max_cost_usd": price.value()},
+                    "models": {"coding": model.currentData()},
                 }
             )
             self.config = Config.load()
@@ -454,6 +513,9 @@ class Window(QMainWindow):
                 ctx = self.service.context
                 ctx.config._data["limits"]["max_session_tokens"] = Config.load(self.root).get(
                     "limits.max_session_tokens"
+                )
+                ctx.config._data["limits"]["max_cost_usd"] = Config.load(self.root).get(
+                    "limits.max_cost_usd"
                 )
                 self.meter(ctx.session.usage.total_tokens, self.service.runtime.cost_estimate())
 
@@ -485,8 +547,14 @@ class Window(QMainWindow):
         self.fork.play("thinking")
         self.submit(lambda: self.runner.run(self.service.send(text)), "turn")
 
+    def review(self):
+        brief = self.brief.text().strip()
+        if not self.busy and self.service and brief:
+            self.review_text.clear()
+            self.submit(lambda: self.runner.run(self.service.review(brief)), "review")
+
     def cancel(self):
-        if self.busy and self.kind == "turn" and self.service:
+        if self.busy and self.kind in ("turn", "review") and self.service:
             self.loop.call_soon_threadsafe(self.service.cancel)
 
     def undo(self):
@@ -547,7 +615,21 @@ class Window(QMainWindow):
     def event_received(self, e):
         from PySide6.QtGui import QStandardItem
 
-        if e.kind == "token":
+        if e.kind == "agent-start":
+            self.fork.play("spawn")
+            self.clone.motion(self.fork._motion)
+            self.clone.show()
+            self.clone.play("thinking")
+            self.task.setText("Reviewer · running   /   " + e.text)
+        elif e.kind == "agent-end":
+            self.task.setText(
+                ("Failed" if e.failed else "Finished") + "   /   " + self.brief.text()
+            )
+            self.clone.hide()
+            self.fork.play("error" if e.failed else "merge")
+        elif e.kind == "token" and self.kind == "review":
+            self.review_text.write(e.text)
+        elif e.kind == "token":
             self.reply += e.text
             self.chat.write(e.text)
         elif e.kind == "usage":
@@ -559,7 +641,7 @@ class Window(QMainWindow):
             self.permission(e)
         elif e.kind == "tool-start":
             self.state.setText(e.name)
-            self.fork.play(self.pose(e.name))
+            (self.clone if self.kind == "review" else self.fork).play(self.pose(e.name))
             card = QStandardItem(e.name + "   " + e.text)
             self.calls.appendRow(card)
             self.cards[e.key] = (card, time.monotonic())
@@ -575,7 +657,9 @@ class Window(QMainWindow):
                         + f"   {time.monotonic() - t:.2f}s   "
                         + card.text()
                     )
-                    self.fork.play("error" if e.failed else "thinking")
+                    (self.clone if self.kind == "review" else self.fork).play(
+                        "error" if e.failed else "thinking"
+                    )
             if e.name in ("edit_file", "apply_patch", "write_file") and e.kind == "tool-end":
                 self.diff.write("\n" + e.text)
         elif e.kind == "notice":
@@ -594,6 +678,7 @@ class Window(QMainWindow):
             return
         self.exiting = True
         save({"desktop": {"width": self.width(), "height": self.height(), "recent": self.recent}})
+        self.setEnabled(False)
         self.fork.play("shutdown")
         self.pool.submit(self.release)
         self.pool.submit(self.runner.close)
@@ -604,7 +689,13 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    window = Window(Path(sys.argv[1]) if len(sys.argv) > 1 else Path.cwd())
+    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.cwd()
+    if root.resolve() in (Path.home(), Path("/")) or not root.is_dir():
+        selected = QFileDialog.getExistingDirectory(None, "Choose a project", str(Path.home()))
+        if not selected:
+            return 0
+        root = Path(selected)
+    window = Window(root)
     window.show()
     return app.exec()
 
