@@ -4,13 +4,23 @@
 
 [![M8ven Score](https://m8ven.ai/badge/mcp/adnqcr7-code-daemon-cli-agent-1x875n?v=2150a3625d7b0fd5ae6d622c21735f50)](https://m8ven.ai/mcp/adnqcr7-code-daemon-cli-agent-1x875n?s=readme)
 
-**An open-source, provider-agnostic AI engineering agent for your terminal.**
+**Linux-first coding agent with a terminal and a native PySide6 desktop.**
 
-Daemon is not a chatbot wrapper. It is an autonomous engineering agent that
-understands real repositories, plans substantial work, edits code, runs
-commands and tests, verifies its changes, and reports honestly — with a
-permission system, checkpoints and secret hygiene built in from the first
-line of code.
+This branch is a V1 work in progress. Follow the [Arch install and uninstall guide](docs/desktop-install.md), then run `daemon-desktop /path/to/project` or open DAEMON from the applications menu. Use `daemon` in that folder for the terminal. Close one frontend before resuming its session in the other.
+
+![A real scripted demo edit and verification on Wayland](docs/desktop/chat.png)
+
+With no credentials, the labelled demo can add a docstring to an existing Python function. This writes real files. Use a scratch project and review changes first. Settings can add a catalog profile, including keyless Kilo. For a custom endpoint, use `daemon auth add`. The desktop uses the same credential store and session journal as the CLI.
+
+- **Ctrl K** lists commands. **Ctrl O** opens a folder, **Ctrl N** starts a session, **Ctrl .** stops work, and **Ctrl Z** offers checkpoint restore. Activate a history row to resume it.
+- **Ctrl Shift F** opens the Fork playground. The Agents tab runs one read-only reviewer at a time.
+- Desktop review accepts or denies the entire tool request. Diff previews can be truncated. Undo applies to the latest new checkpoint in this window. Shell changes may have no checkpoint. The file preview is read-only and limited to 500 KB.
+- Set a session budget in Settings or configure `limits.max_session_tokens` and `limits.max_cost_usd`. The guard checks reported totals between calls. Unpriced models and missing usage can leave totals incomplete.
+- For scripting, use `printf '%s' 'Explain this project' | daemon run --answer-only -`. Use `--provider demo` to exercise the offline route.
+
+![Real edit permission request](docs/desktop/edit_file.png)
+
+See the [implementation and test log](docs/codex-desktop-v1-notes.md), [CLI smoke](docs/cli-smoke.md), [cross-frontend resume](docs/cross-resume.md) and [Fork measurements](docs/fork-proof.md). The test host ran Debian with virtual displays. The Arch laptop and external HDMI panel still need validation.
 
 ![DAEMON fixing a real task in the terminal](assets/daemon-demo.gif)
 
@@ -266,12 +276,9 @@ daemon eval --target demo=demo-scripted --tasks daemon/evals/demo_tasks.json
 
 For a real model, store a credential profile once (`daemon auth add` —
 paste a key there, never anywhere else; any OpenAI-compatible endpoint
-works via `--base-url`), then run the eval above. The shell tool runs
-**unsandboxed by default** (`sandbox.shell = false`); opt in with
-`[sandbox] shell = true` in config, and see
-[docs/security.md](docs/security.md) for the fail-closed behaviour when
-no sandbox backend is available (`--allow-unsandboxed-shell` /
-`DAEMON_ALLOW_UNSANDBOXED=1`, `--no-shell`).
+works via `--base-url`), then run the eval above. New configurations require bubblewrap for shell execution.
+Run `daemon doctor` to check the effective policy, especially if a prior
+user config explicitly disabled sandboxing. See [security](docs/security.md).
 
 Compare the harness against itself and against a bare model on the same
 tasks, same model, same prompts — one JSON report with per-config pass

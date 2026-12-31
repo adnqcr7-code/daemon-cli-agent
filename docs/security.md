@@ -98,21 +98,19 @@ All filesystem tool paths resolve inside the trusted workspace:
   rejected (resolution happens before the containment check).
 - Outside access requires an explicit permission rule.
 
-## Shell sandbox (opt-in)
+## Shell sandbox
 
-The sandbox is **off by default** (`sandbox.shell = false`): shell
-commands run unsandboxed unless you opt in. That is the documented
-behaviour. When sandboxing *was* requested but no backend is
-available (no bwrap, probe fails, non-Linux), a run **fails closed**
-rather than silently running unsandboxed — the shell tool refuses and
-the failure names the missing backend. Two explicit escapes: pass
-`--allow-unsandboxed-shell` (or set `DAEMON_ALLOW_UNSANDBOXED=1`) to
-run the shell unsandboxed anyway, accepting the risk, or `--no-shell`
-to run without the shell tool at all (shell-requiring work refuses
-cleanly). Both flags exist on `daemon run` and `daemon demo`, and
-`daemon doctor` reports the shell policy. The default (sandbox off)
-keeps the long-standing unsandboxed behaviour; only a run that
-*requested* the sandbox fails closed.
+New configurations default to `sandbox.shell = true`. Configured agent
+sessions refuse shell execution if the bubblewrap probe fails. A project
+cannot opt out via its configuration. Existing explicit user settings
+still apply. Check the effective policy with `daemon doctor`.
+The `--no-shell` flag disables the shell. An explicit user opt-out,
+`--allow-unsandboxed-shell` or `DAEMON_ALLOW_UNSANDBOXED=1` can permit
+unisolated execution. Do not use these options with untrusted code.
+The manual REPL `!command` escape runs directly in the host shell.
+Low-level library callers must bind a configured policy through
+`build_context` before using tools. The legacy standalone `plan_for`
+helper can otherwise return no plan on an unavailable backend.
 
 With `sandbox.shell = true`, shell commands run inside bubblewrap: a
 fresh tmpfs root with only an enumerated runtime surface bound in
