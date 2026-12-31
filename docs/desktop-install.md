@@ -40,3 +40,26 @@ This removes the application directory, menu link and command links owned by
 this installation. It leaves sessions, credentials, settings, project files,
 and the shared uv cache untouched. To update, run the install command again
 from the new checkout.
+
+## Installation smoke test
+
+Tested on Debian 13 x86-64 with a temporary HOME, the shared uv dependency
+cache, Python 3.12 and PySide6 Essentials 6.12.1. The installed commands ran
+outside the source tree. A second install refused to overwrite the first.
+`desktop-file-validate` exited 0. The launch command was
+`QT_QPA_PLATFORM=offscreen gio launch "$HOME/.local/share/applications/daemon-agent.desktop"`.
+The process was alive after three seconds. A SIGTERM ended this isolated smoke
+run. Running the uninstaller twice left no application prefix, command links
+or desktop entry, and preserved a marker in the shared settings directory.
+
+```text
+daemon, version 1.0.0
+23 checks: 15 ok, 2 warnings, 0 failures
+    PID   RSS     ELAPSED COMMAND
+  46094 110632      00:03 daemon-desktop
+Removed DAEMON application files. Your config, credentials and sessions are preserved.
+Uninstall checks passed
+```
+
+This checks desktop entry dispatch. Arch package resolution, visible menu
+discovery and the two display backends on the target Dell remain unverified.
