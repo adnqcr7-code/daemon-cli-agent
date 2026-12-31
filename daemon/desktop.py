@@ -1,9 +1,11 @@
 """Native Linux session browser and agent console."""
 
 import asyncio
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
@@ -89,6 +91,29 @@ class Reader(QTextBrowser):
         # Model Markdown cannot read local images or contact remote hosts.
         return None
 
+    def heading(self, label):
+        self.moveCursor(QTextCursor.MoveOperation.End)
+        color = "#48D9E8" if label == "DAEMON" else "#bda9fa"
+        self.insertHtml(
+            f'<p style="margin-top:20px"><b style="color:{color}">{escape(label)}</b></p>'
+        )
+        self.insertPlainText("\n")
+
+    def show_diff(self, text):
+        lines = []
+        for line in text.splitlines():
+            color = (
+                "#48D9E8"
+                if line.startswith("+")
+                else "#F5A6AC"
+                if line.startswith("-")
+                else "#bda9fa"
+                if line.startswith("@@")
+                else "#efedf6"
+            )
+            lines.append(f'<span style="color:{color}">{escape(line)}</span>')
+        self.setHtml("<pre>" + "\n".join(lines) + "</pre>")
+
     def write(self, text):
         self.moveCursor(QTextCursor.MoveOperation.End)
         self.insertPlainText(text)
@@ -160,6 +185,7 @@ class Window(QMainWindow):
         self.tabs = QTabWidget()
         body.addWidget(self.tabs, 1)
         self.chat = Reader()
+        self.welcome = False
         self.tabs.addTab(self.chat, "Conversation")
         self.tools = QTreeView()
         from PySide6.QtGui import QStandardItemModel
@@ -198,6 +224,8 @@ class Window(QMainWindow):
         status.addStretch()
         self.usage = QLabel()
         status.addWidget(self.usage)
+        self.copy_code = button("Copy code", self.copy_block, status)
+        self.copy_code.hide()
         button("Copy reply", self.copy, status)
         button("Undo", self.undo, status)
         self.bar = QProgressBar()
@@ -295,7 +323,7 @@ class Window(QMainWindow):
             return
         self.root = Path(root).resolve()
         self.setWindowTitle("DAEMON  /  " + str(self.root))
-        self.project.setText(self.root.name + "   ▾")
+        self.project.setText(self.root.name[:24] + "   ▾")
         self.tree.setRootIndex(self.fs.setRootPath(str(self.root)))
         self.recent = (
             [str(self.root)]
@@ -305,6 +333,8 @@ class Window(QMainWindow):
                 if p != str(self.root)
             ]
         )[:8]
+        self.welcome = False
+        self.copy_code.hide()
         self.chat.clear()
         self.chat.setPlaceholderText(
             "Ask about a file, inspect a change, or resume a session.\n\nCtrl K   Commands      Ctrl O   Open project      Ctrl .   Stop"
@@ -358,20 +388,39 @@ class Window(QMainWindow):
         elif self.kind == "opening":
             self.service = result
             ctx = result.context
+            self.route.setToolTip(ctx.model.model_id)
             self.route.setText(
                 ("Demo · scripted" if ctx.model.provider == "demo" else ctx.model.provider)
                 + "   /   "
-                + ctx.model.model_id
+                + ctx.model.model_id[:27]
                 + "   ▾"
             )
-            if ctx.model.provider == "demo":
-                self.chat.setPlaceholderText(
-                    "Scripted demo  /  No model connected\n\nName an existing Python file to review a proposed docstring.\nUse daemon auth add in the terminal to connect a provider.\n\nCtrl K   Commands      Ctrl O   Open project"
+            self.welcome = not ctx.session.messages
+            if self.welcome:
+                demo = ctx.model.provider == "demo"
+                heading = "Scripted demo" if demo else "New session"
+                hint = (
+                    "Name an existing Python file to review a proposed docstring. "
+                    "Connect a model in Settings for other tasks."
+                    if demo
+                    else "Ask about a file or describe a change. Review edits before they run."
+                )
+                self.chat.setHtml(
+                    f'<p style="color:#48D9E8; margin-top:48px"><b>{heading.upper()}</b></p>'
+                    f"<h1>{escape(self.root.name)}</h1><p>{hint}</p>"
+                    '<p style="color:#bda9fa; margin-top:28px">Ctrl K &nbsp; Commands'
+                    " &nbsp; &nbsp; Ctrl O &nbsp; Open project &nbsp; &nbsp; Ctrl . &nbsp; Stop</p>"
                 )
             self.last = ctx.session.last_user_text() or ""
             for msg in ctx.session.messages:
                 if msg.text:
-                    self.chat.write("\n" + msg.role.upper() + "\n" + redact(msg.text) + "\n")
+                    if msg.role == "assistant":
+                        self.chat.heading("DAEMON")
+                        self.reply = redact(msg.text)
+                        self.chat.textCursor().insertMarkdown(self.reply)
+                    else:
+                        self.chat.heading("YOU")
+                        self.chat.write(redact(msg.text) + "\n")
             self.meter(ctx.session.usage.total_tokens, result.runtime.cost_estimate())
         elif self.kind == "undo":
             self.chat.write(f"\nRestored {result.restored} · removed {result.deleted}\n")
@@ -389,6 +438,8 @@ class Window(QMainWindow):
                 self.chat.ensureCursorVisible()
             if result.verification:
                 self.chat.write("\n\nVerification   ·   " + redact(result.verification) + "\n")
+        self.blocks = re.findall(r"^```[^\n]*\n(.*?)^```[ \t]*$", self.reply, re.M | re.S)
+        self.copy_code.setVisible(bool(self.blocks))
         self.go.setEnabled(bool(self.service))
         self.review_button.setEnabled(bool(self.service))
         self.sleep.start()
@@ -592,6 +643,16 @@ class Window(QMainWindow):
             self.edit()
             self.send()
 
+    def copy_block(self):
+        if not self.blocks:
+            return
+        idx = 1
+        if len(self.blocks) > 1:
+            idx, ok = QInputDialog.getInt(self, "Copy code", "Block number", 1, 1, len(self.blocks))
+            if not ok:
+                return
+        QApplication.clipboard().setText(redact(self.blocks[idx - 1]))
+
     def copy(self):
         QApplication.clipboard().setText(
             self.chat.textCursor().selectedText().replace("\u2029", "\n") or redact(self.reply)
@@ -605,7 +666,13 @@ class Window(QMainWindow):
         self.last = text
         self.reply = ""
         self.tabs.setCurrentIndex(0)
-        self.chat.write("\nYOU\n" + redact(text) + "\n\nDAEMON\n")
+        if self.welcome:
+            self.chat.clear()
+            self.welcome = False
+        self.copy_code.hide()
+        self.chat.heading("YOU")
+        self.chat.write(redact(text) + "\n")
+        self.chat.heading("DAEMON")
         self.start = self.chat.textCursor().position()
         self.fork.play("thinking")
         self.submit(lambda: self.runner.run(self.service.send(text)), "turn")
@@ -647,7 +714,7 @@ class Window(QMainWindow):
         dialog.resize(640, 420)
         layout = QVBoxLayout(dialog)
         view = Reader()
-        view.setPlainText(e.text + "\n\n" + self.diffs.pop(e.key, ""))
+        view.show_diff(e.text + "\n\n" + self.diffs.pop(e.key, ""))
         layout.addWidget(view)
         row = QHBoxLayout()
         layout.addLayout(row)
@@ -700,7 +767,7 @@ class Window(QMainWindow):
             self.meter(e.tokens, e.cost)
         elif e.kind == "diff":
             self.diffs[e.key] = e.text
-            self.diff.setPlainText(e.text)
+            self.diff.show_diff(e.text)
         elif e.kind == "permission-request":
             self.permission(e)
         elif e.kind == "tool-start":
@@ -726,7 +793,10 @@ class Window(QMainWindow):
                         "error" if e.failed else "thinking"
                     )
             if e.name in ("edit_file", "apply_patch", "write_file") and e.kind == "tool-end":
-                self.diff.write("\n" + e.text)
+                if not e.failed:
+                    self.diff.show_diff(e.text)
+                else:
+                    self.diff.write("\n" + e.text)
         elif e.kind == "notice":
             self.state.setText(e.text[:36])
             self.state.setToolTip(e.text)
