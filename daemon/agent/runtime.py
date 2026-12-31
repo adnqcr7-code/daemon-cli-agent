@@ -760,6 +760,13 @@ class AgentRuntime:
                   else self.system_prompt())
         messages = list(self.session.messages)
         self._prefix_guard.check(system, messages)
+        # The scripted scenario starts afresh for each user task. Slice
+        # before adding synthetic context notices (also user messages).
+        if self.model.provider == "demo":
+            for i in range(len(messages) - 1, -1, -1):
+                if messages[i].role == "user" and messages[i].text:
+                    messages = messages[i:]
+                    break
         # A failure-loop nudge is delivered once, on the next request only.
         if self._failure_nudge:
             messages.append(Message.user(
@@ -1439,6 +1446,7 @@ class AgentRuntime:
             if result is not None:
                 result.cost_usd = (result.cost_usd or 0.0) + cost
             self._cumulative_cost += cost
+            self.session.meta.estimated_cost_usd = self._cumulative_cost
         await self.ui.usage(usage, cost, self._cost_total())
         if self.config:
             cap = self.config.get("limits.max_session_tokens")
@@ -1578,4 +1586,4 @@ def _summarize_args(arguments: dict) -> str:
 def session_cost(session: Session) -> float | None:
     """Best-effort past-cost estimate for a resumed session (unknown model
     pricing returns None)."""
-    return None  # pricing for prior models is resolved per-run; keep simple
+    return session.meta.estimated_cost_usd

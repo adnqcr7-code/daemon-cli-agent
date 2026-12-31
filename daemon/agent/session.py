@@ -133,6 +133,7 @@ class SessionMeta:
     # audit_status(); a meta that never consulted it must not claim
     # the audit trail was fine.
     audit_ok: bool = False
+    estimated_cost_usd: float | None = None
     # Run lifecycle (v0.5.0 §4): "" for sessions that never ran (or
     # predate the field), "running" while a run is in flight,
     # "complete" / "interrupted" once it ends. A meta still saying
@@ -211,6 +212,7 @@ class SessionMeta:
             "title": self.title, "audit_ok": self.audit_ok,
             "status": self.status, "pid": self.pid,
             "heartbeat": self.heartbeat,
+            "estimated_cost_usd": self.estimated_cost_usd,
         }
 
     @staticmethod
